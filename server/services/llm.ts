@@ -22,9 +22,38 @@ export const Type = {
 // OpenAI-compatible REST API helpers with direct provider fallback chain.
 // -----------------------------------------------------------------------------
 
-type ChatMessage = {
-  role: "system" | "user";
+export type AgentToolDefinition = {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, any>;
+  };
+};
+
+export type AgentToolCall = {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+};
+
+export type ChatMessage = {
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: AgentToolCall[];
+  tool_call_id?: string;
+  name?: string;
+};
+
+export type ChatCompletionCoreResult = {
   content: string;
+  toolCalls?: AgentToolCall[];
+  finishReason?: string;
+  usage?: LLMUsage;
+  actualModel: string;
 };
 
 type LLMProvider = {
@@ -1867,15 +1896,17 @@ export function computeByesuDynamicTimeoutMs(
   return Math.min(nonCloudflareCeiling, candidateTimeout);
 }
 
-async function sendChatCompletion(
+async function sendChatCompletionCore(
   provider: LLMProvider,
   messages: ChatMessage[],
   options?: {
     maxTokens?: number;
     temperature?: number;
     responseFormat?: { type: "json_object" };
+    tools?: AgentToolDefinition[];
+    toolChoice?: "auto" | "none" | "required" | { type: "function"; function: { name: string } };
   } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "metadata" | "stream">,
-): Promise<string> {
+): Promise<ChatCompletionCoreResult> {
   const backoffUntil = providerRateLimitBackoffUntil.get(provider.id);
   if (backoffUntil && Date.now() < backoffUntil) {
     const waitMs = Math.min(backoffUntil - Date.now(), 60000);
@@ -2002,6 +2033,12 @@ async function sendChatCompletion(
           ...(options?.responseFormat
             ? { response_format: options.responseFormat }
             : {}),
+          ...(Array.isArray(options?.tools) && options.tools.length > 0
+            ? {
+                tools: options.tools,
+                tool_choice: options.toolChoice ?? "auto",
+              }
+            : {}),
           ...(shouldSendReasoningEffort
             ? { reasoning_effort: effectiveReasoningEffort }
             : {}),
@@ -2072,6 +2109,10 @@ async function sendChatCompletion(
     let streamModel = "";
     let streamFinishReason: string | undefined;
     let streamUsage: any = undefined;
+    const streamedToolCalls = new Map<
+      number,
+      { id: string; type: "function"; function: { name: string; arguments: string } }
+    >();
 
     const isReasoningStall = isLocalOmniRoute && isReasoningCapable;
     const stallTimeoutMs = boundedNumber(
@@ -2181,6 +2222,30 @@ async function sendChatCompletion(
                 accumulatedContent += delta.content;
                 resetStreamInactivity();
               }
+              if (Array.isArray(delta.tool_calls)) {
+                resetStreamInactivity();
+                for (const tc of delta.tool_calls) {
+                  const idx = Number.isFinite(Number(tc?.index)) ? Number(tc.index) : 0;
+                  let entry = streamedToolCalls.get(idx);
+                  if (!entry) {
+                    entry = {
+                      id: typeof tc?.id === "string" && tc.id ? tc.id : `call_${idx}`,
+                      type: "function",
+                      function: { name: "", arguments: "" },
+                    };
+                    streamedToolCalls.set(idx, entry);
+                  }
+                  if (typeof tc?.id === "string" && tc.id) {
+                    entry.id = tc.id;
+                  }
+                  if (typeof tc?.function?.name === "string" && tc.function.name) {
+                    entry.function.name += tc.function.name;
+                  }
+                  if (typeof tc?.function?.arguments === "string") {
+                    entry.function.arguments += tc.function.arguments;
+                  }
+                }
+              }
             }
           }
         } catch {}
@@ -2230,7 +2295,12 @@ async function sendChatCompletion(
       );
     }
 
-    if (streamFinishReason === "length") {
+    const collectedToolCalls = Array.from(streamedToolCalls.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, tc]) => tc)
+      .filter((tc) => tc.function.name.trim().length > 0);
+
+    if (streamFinishReason === "length" && collectedToolCalls.length === 0) {
       const isJsonCutoff =
         options?.responseFormat?.type === "json_object" &&
         (!accumulatedContent.trim().endsWith("}") && !accumulatedContent.trim().endsWith("]"));
@@ -2274,19 +2344,21 @@ async function sendChatCompletion(
       latencyMs,
       status: "success",
       messages,
-      output: accumulatedContent,
+      output: accumulatedContent || (collectedToolCalls.length > 0 ? JSON.stringify(collectedToolCalls) : ""),
     });
 
+    const usageRecord: LLMUsage = {
+      inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+      outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+      totalTokens,
+      reasoningTokens: reasoningTokens > 0 ? reasoningTokens : undefined,
+      cachedTokens: cachedTokens > 0 ? cachedTokens : undefined,
+      provider: provider.name,
+      model: actualModel,
+    };
+
     if (typeof options?.onUsage === "function") {
-      options.onUsage({
-        inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
-        outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
-        totalTokens,
-        reasoningTokens: reasoningTokens > 0 ? reasoningTokens : undefined,
-        cachedTokens: cachedTokens > 0 ? cachedTokens : undefined,
-        provider: provider.name,
-        model: actualModel,
-      });
+      options.onUsage(usageRecord);
     }
 
     const stageName = stage || options?.metadata?.operation;
@@ -2296,7 +2368,13 @@ async function sendChatCompletion(
       `\x1b[32m[LLM 200 OK]\x1b[0m \x1b[1m${provider.name}\x1b[0m \u00b7 model: \x1b[36m${actualModel}\x1b[0m \u00b7 \x1b[33m${latencySec}s\x1b[0m \u00b7 \x1b[35m${totalTokens.toLocaleString()} tok\x1b[0m${stageTag}`,
     );
 
-    return accumulatedContent;
+    return {
+      content: accumulatedContent,
+      ...(collectedToolCalls.length > 0 ? { toolCalls: collectedToolCalls } : {}),
+      finishReason: streamFinishReason,
+      usage: usageRecord,
+      actualModel,
+    };
   }
 
   const bodyReadTimeoutMs = boundedNumber(
@@ -2374,7 +2452,23 @@ async function sendChatCompletion(
     // Deliberately does NOT set isTokenLimit and does not match the token-limit regexes in
     // LLMProviderError: this is a budget-sizing fault, not a context-window rejection, and
     // must not disable an otherwise healthy provider for the rest of the session.
-    if (finishReason === "length") {
+    const rawToolCalls = Array.isArray(choice?.message?.tool_calls)
+      ? (choice.message.tool_calls as any[])
+          .map((tc, idx) => ({
+            id: typeof tc?.id === "string" && tc.id ? tc.id : `call_${idx}`,
+            type: "function" as const,
+            function: {
+              name: String(tc?.function?.name || ""),
+              arguments:
+                typeof tc?.function?.arguments === "string"
+                  ? tc.function.arguments
+                  : JSON.stringify(tc?.function?.arguments || {}),
+            },
+          }))
+          .filter((tc) => tc.function.name.trim().length > 0)
+      : [];
+
+    if (finishReason === "length" && rawToolCalls.length === 0) {
       const reasoningChars =
         typeof choice?.message?.reasoning_content === "string"
           ? choice.message.reasoning_content.length
@@ -2440,21 +2534,42 @@ async function sendChatCompletion(
       latencyMs,
       status: "success",
       messages,
-      output: content,
+      output: content || (rawToolCalls.length > 0 ? JSON.stringify(rawToolCalls) : ""),
     });
 
+    const usageRecord: LLMUsage = {
+      inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+      outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+      totalTokens,
+      reasoningTokens: reasoningTokens > 0 ? reasoningTokens : undefined,
+      cachedTokens: cachedTokens > 0 ? cachedTokens : undefined,
+      provider: provider.name,
+      model: actualModel,
+    };
+
     if (typeof options?.onUsage === "function") {
-      options.onUsage({
-        inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
-        outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
-        totalTokens,
-        reasoningTokens: reasoningTokens > 0 ? reasoningTokens : undefined,
-        cachedTokens: cachedTokens > 0 ? cachedTokens : undefined,
-        provider: provider.name,
-        model: actualModel,
-      });
+      options.onUsage(usageRecord);
     }
-    return content;
+    return {
+      content,
+      ...(rawToolCalls.length > 0 ? { toolCalls: rawToolCalls } : {}),
+      finishReason,
+      usage: usageRecord,
+      actualModel,
+    };
+}
+
+async function sendChatCompletion(
+  provider: LLMProvider,
+  messages: ChatMessage[],
+  options?: {
+    maxTokens?: number;
+    temperature?: number;
+    responseFormat?: { type: "json_object" };
+  } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "metadata" | "stream">,
+): Promise<string> {
+  const result = await sendChatCompletionCore(provider, messages, options);
+  return result.content;
 }
 function normalizeSchema(schema: any): any {
   if (!schema || typeof schema !== "object") return schema;
@@ -2833,6 +2948,61 @@ export async function openAIText(
       model: provider.model,
       baseUrl: provider.baseUrl,
     }),
+    options,
+  );
+}
+
+/**
+ * Calls OpenAI compatible API with multi-turn messages and function tool definitions.
+ */
+export async function openAIChatWithTools(
+  messages: ChatMessage[],
+  tools: AgentToolDefinition[],
+  options?: {
+    maxTokens?: number;
+    temperature?: number;
+    toolChoice?: "auto" | "none" | "required" | { type: "function"; function: { name: string } };
+    modelOverride?: string;
+  } & LLMExecutionOptions,
+): Promise<{
+  content: string;
+  toolCalls?: AgentToolCall[];
+  finishReason?: string;
+  provider: string;
+  model: string;
+  baseUrl: string;
+  usage?: LLMUsage;
+}> {
+  const sanitizedMessages: ChatMessage[] = messages.map((m) => ({
+    ...m,
+    content:
+      typeof m.content === "string" && typeof (m.content as any).toWellFormed === "function"
+        ? (m.content as any).toWellFormed()
+        : m.content,
+  }));
+
+  return withProviderFallback(
+    async (provider, providerOpts) => {
+      const effectiveProvider =
+        options?.modelOverride && options.modelOverride.trim()
+          ? { ...provider, model: options.modelOverride.trim() }
+          : provider;
+      const result = await sendChatCompletionCore(effectiveProvider, sanitizedMessages, {
+        ...options,
+        ...providerOpts,
+        tools,
+        toolChoice: options?.toolChoice,
+      });
+      return {
+        content: result.content,
+        ...(result.toolCalls ? { toolCalls: result.toolCalls } : {}),
+        finishReason: result.finishReason,
+        provider: effectiveProvider.name,
+        model: result.actualModel,
+        baseUrl: effectiveProvider.baseUrl,
+        usage: result.usage,
+      };
+    },
     options,
   );
 }

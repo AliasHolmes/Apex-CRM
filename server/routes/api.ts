@@ -2237,6 +2237,18 @@ router.post("/find-leads", findLeadsRateLimiter, async (req, res): Promise<any> 
       String(req.body?.stage || "").toUpperCase() === "ENRICHED"
         ? "ENRICHED"
         : "SCRAPED";
+    const requestedMode = String(req.body?.agentMode || req.body?.mode || "").toLowerCase();
+    const agentMode: "auto" | "harness" | "deterministic" =
+      requestedMode === "harness"
+        ? "harness"
+        : requestedMode === "deterministic"
+          ? "deterministic"
+          : "auto";
+    const parsedMaxTurns = parseOptionalPositiveInt(req.body?.maxTurns);
+    const modelOverride =
+      typeof req.body?.model === "string" && req.body.model.trim()
+        ? req.body.model.trim()
+        : undefined;
     const enableBrightDataPro =
       typeof req.body?.enableBrightDataPro === "boolean"
         ? req.body.enableBrightDataPro
@@ -2250,6 +2262,11 @@ router.post("/find-leads", findLeadsRateLimiter, async (req, res): Promise<any> 
       geographicHubs: stringArrayOption(req.body?.geographicHubs),
       decisionMakerRoles: stringArrayOption(req.body?.decisionMakerRoles),
       keywords: stringArrayOption(req.body?.keywords),
+      mode: agentMode,
+      maxTurns: parsedMaxTurns,
+      modelOverride,
+      addExternalLog: (sid: string, line: string) => discoveryEngine.addLog(sid, line),
+      finalizeExternalSession: (sid: string) => discoveryEngine.finalizeExternalSession(sid),
       onProgress: agentProgress,
       abortSignal: abortController.signal,
     };

@@ -9,7 +9,11 @@ import {
   LATEST_SCHEMA_VERSION,
   type LeadWriteResult,
 } from "../db.js";
-import { tavilySearch } from "../services/llm.js";
+import { hasOpenAIKey, tavilySearch } from "../services/llm.js";
+import {
+  executeAgentHarnessSession,
+  type HarnessLlmClient,
+} from "./agentHarness.js";
 import {
   normalizeLinkedInUrl,
   canonicalLinkedInIdentity,
@@ -41,6 +45,12 @@ export interface AgentBrainExecutionOptions {
   geographicHubs?: string[];
   decisionMakerRoles?: string[];
   keywords?: string[];
+  mode?: "auto" | "harness" | "deterministic";
+  maxTurns?: number;
+  modelOverride?: string;
+  llmClient?: HarnessLlmClient;
+  addExternalLog?: (sessionId: string, line: string) => void;
+  finalizeExternalSession?: (sessionId: string) => void;
   onProgress?: (event: { phase: string; message: string; count?: number; total?: number }) => void;
   abortSignal?: AbortSignal;
 }
@@ -514,6 +524,44 @@ export async function executeAgentBrainDiscovery(
   abortSignal?: AbortSignal,
 ): Promise<AgentBrainExecutionResult> {
   const signal = abortSignal || options.abortSignal;
+  const requestedMode = options.mode || "auto";
+  const llmAvailable = Boolean(options.llmClient) || hasOpenAIKey();
+
+  if (requestedMode === "harness" && !llmAvailable) {
+    throw new Error(
+      "Agent Harness mode requested, but no LLM API key is configured. Add BYESU_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to .env, or connect via MCP (`npm run mcp`).",
+    );
+  }
+
+  if (requestedMode !== "deterministic" && llmAvailable) {
+    return executeAgentHarnessSession({
+      sessionId: options.sessionId,
+      promptQuery: options.promptQuery,
+      requestedLimit: options.requestedLimit,
+      stage: options.stage,
+      reviewStatus: options.reviewStatus,
+      nextAction: options.nextAction,
+      enableBrightDataPro: options.enableBrightDataPro,
+      geographicHubs: options.geographicHubs,
+      decisionMakerRoles: options.decisionMakerRoles,
+      keywords: options.keywords,
+      maxTurns: options.maxTurns,
+      modelOverride: options.modelOverride,
+      llmClient: options.llmClient,
+      addExternalLog: options.addExternalLog,
+      finalizeExternalSession: options.finalizeExternalSession,
+      onProgress: options.onProgress,
+      abortSignal: signal,
+    });
+  }
+
+  if (requestedMode === "auto" && !llmAvailable) {
+    options.onProgress?.({
+      phase: "fallback",
+      message: "No LLM key active; running deterministic fallback extraction mode.",
+    });
+  }
+
   const startedAt = Date.now();
   const startTimeIso = new Date(startedAt).toISOString();
   const sessionId = options.sessionId || `session-agent-${crypto.randomUUID()}`;
@@ -794,12 +842,15 @@ export async function executeAgentBrainDiscovery(
     }
 
     let name = "";
-    if (titleParts.length >= 1 && titleParts[0].length < 40) {
+    if (titleParts.length >= 1 && titleParts[0].length < 48) {
       name = titleParts[0]
+        .replace(/^(?:like\s+comment|like|comment|repost|share|follow)\b[\s\n]*/gi, "")
+        .replace(/[^\p{L}\p{N}\s.'-]/gu, " ")
         .replace(/\b(hiring|ceo|founder|on linkedin|md|managing director)\b/gi, "")
+        .replace(/\s+/g, " ")
         .trim();
     }
-    if (!name || name.length < 3) {
+    if (!name || name.length < 3 || /^(?:like|comment|prospect leader|outbound agency leader)$/i.test(name)) {
       const match = fullText.match(/(?:^|\n)#?\s*([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)/);
       name = match
         ? match[1].trim()
@@ -808,7 +859,10 @@ export async function executeAgentBrainDiscovery(
           : "Prospect Leader";
     }
 
-    const parsedTitle = resolveParsedTitle(roleHeadline, plan.roles, isB2BOutbound);
+    const parsedTitleRaw = resolveParsedTitle(roleHeadline, plan.roles, isB2BOutbound);
+    const parsedTitle = parsedTitleRaw === parsedTitleRaw.toLowerCase()
+      ? parsedTitleRaw.replace(/\b([a-z])/g, (m) => m.toUpperCase())
+      : parsedTitleRaw;
 
     let location =
       plan.locations[0] ||
@@ -831,11 +885,14 @@ export async function executeAgentBrainDiscovery(
     const compMatch = fullText.match(
       /(?:at|@|of|Founder of|CEO of|Managing Director of|Partner at)\s+([A-Za-z0-9&.\s-]{3,40}?)(?:\s*(?:\||\n|\.|,|--|LLC|Inc|Ltd))/i,
     );
+    const rawComp = compMatch ? cleanCompanyHint(compMatch[1]) : "";
+    const looksLikeProse = /^(?:the\s+|running\s+|building\s+|starting\s+|a\s+|an\s+|my\s+|our\s+|this\s+|their\s+|scaling\s+)/i.test(rawComp);
     if (
-      compMatch &&
-      !/LinkedIn|United States|United Kingdom|Automation|Lead Generation/i.test(compMatch[1].trim())
+      rawComp &&
+      !looksLikeProse &&
+      !/LinkedIn|United States|United Kingdom|Automation|Lead Generation/i.test(rawComp)
     ) {
-      company = cleanCompanyHint(compMatch[1]);
+      company = rawComp;
     }
     if (!company) {
       isFallbackCompany = true;

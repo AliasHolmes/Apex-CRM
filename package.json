@@ -5,7 +5,10 @@
     "type": "module",
     "scripts": {
         "agent:mine": "node ./node_modules/esbuild/bin/esbuild scripts/agent-brain.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/agent-brain.cjs && node dist/agent-brain.cjs",
+        "agent:tool": "node ./node_modules/esbuild/bin/esbuild scripts/agent-brain.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/agent-brain.cjs && node dist/agent-brain.cjs",
         "agent:verify": "node ./node_modules/esbuild/bin/esbuild scripts/agent-brain.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/agent-brain.cjs && node dist/agent-brain.cjs --verify",
+        "mcp:build": "node ./node_modules/esbuild/bin/esbuild scripts/apex-mcp.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/apex-mcp.cjs",
+        "mcp": "npm run --silent mcp:build && node dist/apex-mcp.cjs",
         "dev": "node --experimental-strip-types scripts/dev.ts",
         "dev:server": "node ./node_modules/esbuild/bin/esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs && node dist/server.cjs",
         "build": "vite build && node ./node_modules/esbuild/bin/esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",

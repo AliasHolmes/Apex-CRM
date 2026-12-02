@@ -74,7 +74,7 @@ async function startMcpServer() {
         "1) Inspect capabilities via get_provider_capabilities and optionally analyze_prospect_brief / crm_read_past_decisions; " +
         "2) Call session_start with the user's prospecting prompt & target limit; " +
         "3) Run tavily_search / brightdata_search / brightdata_scrapers and filter out duplicates via crm_check_duplicates; " +
-        "4) Verify promising candidates with brightdata_person_profiles, brightdata_company_profile, probe_company_site, scrape_webpage, inspect_linkedin_post_intent, brightdata_browser, or verify_role_seniority; " +
+        "4) Verify promising candidates with brightdata_person_profiles, brightdata_company_profile, probe_company_site, scrape_webpage, inspect_linkedin_post_intent, or verify_role_seniority; " +
         "5) Persist curated prospects with verbatim evidenceQuotes via crm_save_leads; " +
         "6) Call session_finish to record telemetry and verify SQLite/FTS/identity persistence.",
     },

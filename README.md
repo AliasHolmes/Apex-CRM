@@ -214,13 +214,13 @@ flowchart TD
 - **Cross-Provider Judge Retry Escalation**: Implements `resolveJudgeRetryProviderOrder` in `plannerRouting.ts` (`["byesu", "primary", "openrouter", "groq"]`). When an initial judge evaluation on OmniRoute times out or encounters transient network errors, the retry immediately escalates across providers to Byesu (`gpt-6.1-sol`), ensuring diverse upstream infrastructure and rescuing candidates in ~30-50s.
 - **Strict Tier Provider Order Enforcement**: Updates `withProviderFallback` in `server/services/llm.ts` to respect caller-specified `tierProviderOrder` across all configured providers, executing caller failover sequences without forced primary pre-emption.
 
-#### 20. Bright Data MCP v4.6.0 FastMCP Schema, Scraper Discovery & Browser Automation (ADR-0020)
+#### 20. Bright Data MCP v4.6.0 FastMCP Schema, Scraper Discovery & Browser Automation (ADR-0020; surface narrowed in v4.10 by ADR-0023)
 
 - **Standardized 5-URL Batch Contract**: Standardizes `BRIGHTDATA_SCRAPE_BATCH_MAX_URLS` strictly to 1-5 (default 5) across all services, startup validation, tests, and configuration files to strictly satisfy FastMCP schema requirements.
 - **Scraper Discovery & Execution API**: Wraps and exports `brightDataSearchScrapers`, `brightDataGetScraperDetails`, `brightDataRefreshScrapers`, and `brightDataRunScraper` for dynamic discovery across 1,200+ Bright Data Web Scraper API datasets.
 - **Scraping Browser Automation Suite**: Wraps and exports all 14 FastMCP browser automation tools (`brightDataBrowserNavigate`, `brightDataBrowserSnapshot`, `brightDataBrowserClick`, `brightDataBrowserType`, `brightDataBrowserFillForm`, `brightDataBrowserWaitForRef`, `brightDataBrowserScroll`, `brightDataBrowserScrollToRef`, `brightDataBrowserGetText`, `brightDataBrowserGetHtml`, `brightDataBrowserScreenshot`, `brightDataBrowserNetworkRequests`, `brightDataBrowserGoBack`, `brightDataBrowserGoForward`).
 - **Native Structured Extraction (`ld_json`, `html`, `text`)**: Upgrades `scrapeBatchAsMarkdown` and pipeline ports to support multi-format extraction, and accelerates `siteProbe.ts` with direct zero-cost `brightDataScrapeAsLdJson` extraction.
-- **Runtime Capability Discovery**: Dynamically discovers MCP tools via runtime `listTools()` on connected clients, augmenting static Pro tool definitions to surface all 30 modern FastMCP tools in `getBrightDataCapabilities()`.
+- **Runtime Capability Discovery**: Dynamically discovers MCP tools via runtime `listTools()` on connected clients, intersected with the credit-covered allowlist (10 tools under v4.10 / ADR-0023) so removed or cash-billed tools cannot resurface in `getBrightDataCapabilities()`.
 - **MCP Safety & Server-Control Governance**: Explicitly documents and forwards MCP controls (`CONTENT_GATE="off"` for unattended mining with cryptographic nonce isolation, `CONTENT_GATE_TIMEOUT`, `RATE_LIMIT`, `BROWSER_FILTERED_SNAPSHOT`, `BRIGHTDATA_GROUPS`, and `BRIGHTDATA_TOOLS`).
 
 #### 21. Full-Stack Audit Remediation, Concurrency Safety, and Systemic Hardening (ADR-0021)
@@ -266,11 +266,11 @@ graph TD
 
     API --> KeyRotator["Key Rotation Pool"]
     KeyRotator --> Tavily["Tavily Search & Extract"]
-    KeyRotator --> MCP["Bright Data MCP v4.6"]
+    KeyRotator --> MCP["Bright Data MCP v4.10"]
     MCP --> BDSearch["search_engine & search_engine_batch"]
-    MCP --> BDScrape["scrape_as_markdown & scrape_batch (HTML / ld_json)"]
-    MCP --> BDScraper["Scraper Discovery & Execution (1,200+ Datasets)"]
-    MCP --> BDBrowser["Browser Automation Suite (14 Tools)"]
+    MCP --> BDScrape["web_fetch & scrape_batch (HTML / ld_json)"]
+    MCP --> BDScraper["Scraper Discovery & Execution (1,200+ Scrapers)"]
+    MCP --> BDBudget["Credit-covered allowlist (cash-billed dataset lane off by default)"]
 ```
 
 ### Technology Stack
@@ -279,7 +279,7 @@ graph TD
 - **Backend**: Node.js 24+, TypeScript 7, Express 5, `p-queue` rate limiting.
 - **Persistence**: Built-in `node:sqlite` in WAL mode with transactional schema migrations (schema **v30**), optimistic revision locking, durable checkpoints, and automatic WAL-safe backups.
 - **LLM Routing**: Direct OpenAI-compatible provider chain with OmniRoute primary (Gemini 3.8 Flash High), Byesu secondary fallback (GPT-6.1), automatic failsafe (OpenRouter -> Groq), session circuit breaker, and retry logic.
-- **Retrieval**: Multi-key rotating Tavily Search/Extract, cross-round retrieval cache, and Bright Data MCP v4.6 (`search_engine`, `search_engine_batch`, `scrape_as_markdown`, `run_scraper`, Schema.org extraction).
+- **Retrieval**: Multi-key rotating Tavily Search/Extract, cross-round retrieval cache, and Bright Data MCP v4.10 (`search_engine`, `search_engine_batch`, `web_fetch`, `run_scraper`, Schema.org extraction).
 
 ---
 
@@ -506,7 +506,7 @@ server/
     api.ts                   REST API endpoints, dual-mode HTTP 202, outcome feedback, and resume routes
   services/
     llm.ts                   LLM gateway, OmniRoute primary provider, Byesu secondary fallback, dynamic timeouts, cache
-    brightdata.ts            Bright Data MCP v4.6 client (FastMCP, 5-query search_engine_batch, run_scraper, nonce unwrapping, Schema.org)
+    brightdata.ts            Bright Data MCP v4.10 client (FastMCP, web_fetch cut-page continuation, 5-query search_engine_batch, run_scraper, nonce unwrapping, Schema.org)
     keyRotator.ts            Provider key pool and rate-limit manager
     linkedinEvidence.ts      LinkedIn profile evidence extraction
     privateHosts.ts          Shared SSRF guard for private/internal hosts

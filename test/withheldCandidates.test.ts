@@ -492,7 +492,10 @@ test("processParkedCandidates: increments reInjections and enforces re-injection
   };
 
   const prevEnv = process.env.LEAD_PARK_WITHHELD;
+  const prevDatasetEnabled = process.env.BRIGHTDATA_DATASET_ENABLED;
   process.env.LEAD_PARK_WITHHELD = "true";
+  // The cash-billed dataset lane is opt-in; this test covers its dossier path.
+  process.env.BRIGHTDATA_DATASET_ENABLED = "true";
   try {
     // 1st revival: acquires dossier evidence and gets re-injected (#1)
     const reinjected1 = await processParkedCandidates(ctx, 0, 2);
@@ -503,6 +506,12 @@ test("processParkedCandidates: increments reInjections and enforces re-injection
     const reparkResult = parkCandidate(state, reinjected1[0], 2);
     assert.equal(reparkResult, false, "Must block re-parking after 1st re-injection when cap is 1");
   } finally {
-    process.env.LEAD_PARK_WITHHELD = prevEnv;
+    if (prevEnv !== undefined) process.env.LEAD_PARK_WITHHELD = prevEnv;
+    else delete process.env.LEAD_PARK_WITHHELD;
+    if (prevDatasetEnabled !== undefined) {
+      process.env.BRIGHTDATA_DATASET_ENABLED = prevDatasetEnabled;
+    } else {
+      delete process.env.BRIGHTDATA_DATASET_ENABLED;
+    }
   }
 });

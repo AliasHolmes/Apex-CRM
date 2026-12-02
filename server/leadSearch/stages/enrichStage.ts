@@ -12,6 +12,7 @@ import {
   isAuthwalledUrl,
   isBrightDataFreeTier,
   isBrightDataPro,
+  isBrightDataDatasetEnabled,
   brightDataSearchDataset,
   brightDataGetPersonProfile,
 } from "../../services/brightdata.js";
@@ -121,13 +122,13 @@ export async function lookupPersonDatasetDossier(
   ports?: PipelinePorts,
   timeoutMs: number = 10_000,
 ): Promise<any | null> {
+  if (!isBrightDataDatasetEnabled()) return null;
   const normalized = normalizeLinkedInUrl(url);
   const canonicalUrl = normalized ? `https://${normalized}` : url;
+  // Keep the injected port when present; otherwise use the direct service.
+  // The dataset gate above is the real off switch for this lane.
   const datasetSearchFn =
-    ports?.brightDataSearchDataset ||
-    (!ports ? brightDataSearchDataset : undefined) ||
-    brightDataSearchDataset;
-  if (!datasetSearchFn) return null;
+    ports?.brightDataSearchDataset ?? brightDataSearchDataset;
   try {
     const filter = {
       name: "url",
@@ -1524,7 +1525,12 @@ export async function processParkedCandidates(
     const hasDossier = (parked.candidate.evidence || []).some((e: any) =>
       String(e.id || "").startsWith("profile_dossier_reentry_"),
     );
-    if (!newEvidenceBlock && !hasDossier && (Boolean(sessionCtx.ports?.brightDataSearchDataset) || isBrightDataPro())) {
+    if (
+      !newEvidenceBlock &&
+      !hasDossier &&
+      isBrightDataDatasetEnabled() &&
+      (Boolean(sessionCtx.ports?.brightDataSearchDataset) || isBrightDataPro())
+    ) {
       const candidateProfileUrl =
         parked.candidate.lead.contactDetails?.linkedinUrl ||
         parked.candidate.lead.sourceUrl ||

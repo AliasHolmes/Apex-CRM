@@ -155,7 +155,7 @@ export type BrightDataMcpStderrFilterState = {
 };
 
 const MCP_TRANSIENT_ERROR_PATTERN =
-  /\[(?:search_engine|search_engine_batch|scrape_as_markdown|scrape_batch)\] error .*(?:Unexpected non-JSON response from Bright Data|recently failed and cannot be attempted|failed_query_rejected|repeat_query_rejected|the search engine answer was not json|search failed: google search failed)/i;
+  /\[(?:search_engine|search_engine_batch|web_fetch|scrape_batch)\] error .*(?:Unexpected non-JSON response from Bright Data|recently failed and cannot be attempted|failed_query_rejected|repeat_query_rejected|the search engine answer was not json|search failed: google search failed)/i;
 const MCP_STACK_FRAME_PATTERN = /^\s+at\s/;
 
 const mcpStderrDebugEnabled = () =>
@@ -822,58 +822,105 @@ export function isBrightDataPro() {
   return !isBrightDataFreeTier() && isBrightDataConfigured();
 }
 
+/**
+ * Cash-billed Bright Data lanes. The Marketplace Dataset API (`search_dataset`,
+ * `list_dataset_fields`) and Business Search bill real dollars instead of the
+ * monthly credit pool, so they stay off unless a deployment opts in explicitly.
+ * `BRIGHTDATA_PLAN="pro"` is still required for `run_scraper` LinkedIn
+ * enrichment, but it no longer implies dataset access.
+ */
+export function isBrightDataDatasetEnabled() {
+  return (
+    String(process.env.BRIGHTDATA_DATASET_ENABLED || "")
+      .trim()
+      .toLowerCase() === "true"
+  );
+}
+
+/**
+ * Credit-covered tools only. This is the MCP `TOOLS` allowlist for both the
+ * local and hosted transports, and the capability surface reported to the agent
+ * brain, so a removed tool cannot be called or advertised by accident.
+ */
 export const BRIGHTDATA_PRO_SUPPORTED_TOOLS: string[] = [
-  // Search & Scraping
+  // Search & Scraping (Web Unlocker / SERP - 1 credit per request)
   "search_engine",
   "search_engine_batch",
-  "scrape_as_markdown",
+  "web_fetch",
   "scrape_batch",
-  "ask_brightdata_assistant",
-  "session_stats",
-  // Scraper Discovery & Execution
+  // Web Scraper API (1 credit per record)
   "search_scrapers",
   "get_scraper_details",
   "run_scraper",
   "get_scraper_progress",
   "get_scraper_results",
-  "refresh_scrapers",
-  // Searchable Datasets
-  "search_dataset",
-  "list_dataset_fields",
-  // AI Insights
-  "chatgpt_ai_insights",
-  "perplexity_ai_insights",
-  // Scraping Browser Automation (all 14 tools)
-  "scraping_browser_navigate",
-  "scraping_browser_go_back",
-  "scraping_browser_go_forward",
-  "scraping_browser_snapshot",
-  "scraping_browser_click_ref",
-  "scraping_browser_type_ref",
-  "scraping_browser_screenshot",
-  "scraping_browser_network_requests",
-  "scraping_browser_wait_for_ref",
-  "scraping_browser_fill_form",
-  "scraping_browser_get_text",
-  "scraping_browser_get_html",
-  "scraping_browser_scroll",
-  "scraping_browser_scroll_to_ref",
+  // Local, no provider call
+  "session_stats",
 ];
+
+/** Effective MCP tool allowlist, including the cash lane only on explicit opt-in. */
+export function brightDataToolAllowlist(): string[] {
+  return isBrightDataDatasetEnabled()
+    ? [...BRIGHTDATA_PRO_SUPPORTED_TOOLS, "search_dataset", "list_dataset_fields"]
+    : [...BRIGHTDATA_PRO_SUPPORTED_TOOLS];
+}
+
+/**
+ * Resolves an operator `BRIGHTDATA_TOOLS`/`TOOLS` override against the
+ * credit-covered allowlist. The override can only narrow the surface: an
+ * unknown or cash-billed name is dropped, and an empty result falls back to the
+ * full allowlist so a malformed value can never expose all 30 server tools.
+ */
+export function resolveBrightDataTools(): string[] {
+  const allowlist = brightDataToolAllowlist();
+  const allowed = new Set(allowlist);
+  const configured = (process.env.BRIGHTDATA_TOOLS || process.env.TOOLS || "")
+    .split(",")
+    .map((tool) => tool.trim().toLowerCase())
+    .filter(Boolean);
+  if (configured.length === 0) return allowlist;
+  const narrowed = Array.from(
+    new Set(configured.filter((tool) => allowed.has(tool))),
+  );
+  return narrowed.length > 0 ? narrowed : allowlist;
+}
+
+/**
+ * Builds the hosted MCP URL. The endpoint splits `tools` on literal commas but
+ * not on `%2C`, so the selector is assembled by hand instead of with
+ * URLSearchParams.
+ */
+export function buildHostedMcpUrl(apiToken: string, tools: string): URL {
+  const toolList = tools
+    .split(",")
+    .map((tool) => tool.trim())
+    .filter(Boolean)
+    .map((tool) => encodeURIComponent(tool))
+    .join(",");
+  return new URL(
+    `https://mcp.brightdata.com/mcp?token=${encodeURIComponent(apiToken)}&tools=${toolList}`,
+  );
+}
 
 export function getBrightDataCapabilities() {
   const free = isBrightDataFreeTier();
-  const proStaticTools = BRIGHTDATA_PRO_SUPPORTED_TOOLS;
-  const activeDiscovered = runtimeDiscoveredTools ? [...runtimeDiscoveredTools] : undefined;
+  // Use the effective selector in Pro mode so an operator `BRIGHTDATA_TOOLS`
+  // override is reflected before discovery runs. An override can only narrow it.
+  const supportedTools = resolveBrightDataTools();
+  const supportedSet = new Set(supportedTools);
+  // Discovery must never re-introduce a tool the allowlist deliberately removed.
+  const activeDiscovered = runtimeDiscoveredTools
+    ? runtimeDiscoveredTools.filter((tool) => supportedSet.has(tool))
+    : undefined;
   const effectiveTools = free
     ? brightDataFreeTierCapabilities().supported
-    : (activeDiscovered && activeDiscovered.length > 0)
+    : activeDiscovered && activeDiscovered.length > 0
       ? activeDiscovered
-      : proStaticTools;
+      : supportedTools;
 
-  const unavailableTools = free
-    ? []
-    : (activeDiscovered && activeDiscovered.length > 0)
-      ? proStaticTools.filter((t) => !activeDiscovered.includes(t))
+  const unavailableTools =
+    !free && activeDiscovered && activeDiscovered.length > 0
+      ? supportedTools.filter((t) => !activeDiscovered.includes(t))
       : [];
 
   return {
@@ -1003,8 +1050,12 @@ export function getTraceBrightDataStatus() {
 
 async function connectHostedClient(apiToken: string, generation: number) {
   const client = new Client({ name: "apex-crm-brightdata", version: "1.0.0" });
-  const url = new URL("https://mcp.brightdata.com/mcp");
-  url.searchParams.set("token", apiToken);
+  // The hosted endpoint honours a comma-separated `tools` list only when the
+  // commas are literal. URLSearchParams encodes them as %2C, which the endpoint
+  // does not split, so a list built that way collapses to its first entry.
+  // buildHostedMcpUrl assembles the query string directly.
+  const effectiveTools = resolveBrightDataTools().join(",");
+  const url = buildHostedMcpUrl(apiToken, effectiveTools);
   const transport = new StreamableHTTPClientTransport(url);
   transport.onerror = (error) => {
     if (generation !== clientGeneration || brightDataClient !== client) {
@@ -1074,13 +1125,35 @@ async function connectLocalClient(apiToken: string, generation: number) {
     process.env.BRIGHTDATA_CONTENT_GATE_PROGRESS_MS || process.env.CONTENT_GATE_PROGRESS_MS;
   const browserFilteredSnapshot =
     process.env.BRIGHTDATA_BROWSER_FILTERED_SNAPSHOT || process.env.BROWSER_FILTERED_SNAPSHOT;
-  const configuredGroups =
-    process.env.BRIGHTDATA_GROUPS || process.env.GROUPS;
-  const configuredTools =
-    process.env.BRIGHTDATA_TOOLS || process.env.TOOLS;
+  // `@brightdata/mcp` unions GROUPS with TOOLS. The `social` and `business`
+  // groups carry the cash-billed Marketplace Dataset tools, so those two are
+  // stripped; the remaining groups only add credit-covered tools.
+  const requestedGroups = (
+    process.env.BRIGHTDATA_GROUPS ||
+    process.env.GROUPS ||
+    ""
+  )
+    .split(",")
+    .map((group) => group.trim().toLowerCase())
+    .filter(Boolean);
+  const blockedGroups = requestedGroups.filter(
+    (group) => group === "social" || group === "business",
+  );
+  const configuredGroups = requestedGroups
+    .filter((group) => group !== "social" && group !== "business")
+    .join(",");
+  if (blockedGroups.length > 0) {
+    console.warn(
+      `[brightdata] Ignoring GROUPS=${blockedGroups.join(",")}: those groups add cash-billed dataset tools.`,
+    );
+  }
+  // @brightdata/mcp treats a non-empty TOOLS value as an allowlist and exposes
+  // every tool when it is empty. Resolve the override against the credit-covered
+  // allowlist so a malformed or cash-billed value cannot expose all 30 tools.
+  const effectiveTools = resolveBrightDataTools().join(",");
 
   if (!configuredGroups) delete (safeEnv as any)["GROUPS"];
-  if (!configuredTools) delete (safeEnv as any)["TOOLS"];
+  delete (safeEnv as any)["TOOLS"];
 
   const envOverrides: Record<string, string> = {
     API_TOKEN: apiToken,
@@ -1096,7 +1169,7 @@ async function connectLocalClient(apiToken: string, generation: number) {
     ...(contentGateProgressMs ? { CONTENT_GATE_PROGRESS_MS: contentGateProgressMs } : {}),
     ...(browserFilteredSnapshot ? { BROWSER_FILTERED_SNAPSHOT: browserFilteredSnapshot } : {}),
     ...(configuredGroups ? { GROUPS: configuredGroups } : {}),
-    ...(configuredTools ? { TOOLS: configuredTools } : {}),
+    TOOLS: effectiveTools,
   };
 
   const transport = new StdioClientTransport({
@@ -1509,45 +1582,89 @@ export async function scrapeAsMarkdown(
 
   try {
     const result = await withBrightDataClient(
-      "scrape_as_markdown",
+      "web_fetch",
       async (client) => {
-        const toolResult = await withHardTimeout(
-          client.callTool(
-            { name: "scrape_as_markdown", arguments: { url: scrapeUrl, format } },
-            undefined,
-            { timeout: timeoutMs },
-          ),
-          timeoutMs,
-          "Bright Data scrape_as_markdown",
+        // @brightdata/mcp >= 4.7 cuts a page at 40,000 characters and returns a
+        // `next` cursor. Following it is free (no new fetch, no extra credit),
+        // so Apex keeps the ~200k budget it had before the rename.
+        const maxChars = boundedNumber(
+          process.env.BRIGHTDATA_WEB_FETCH_MAX_CHARS,
+          200_000,
+          40_000,
+          200_000,
         );
+        const maxParts = 5;
+        let content = "";
+        let next: { snapshot_id?: string; start?: number } | undefined;
 
-        if ((toolResult as any)?.isError) {
-          throw new Error(
-            textFromToolResult(toolResult) ||
-              "Bright Data scrape_as_markdown returned an error",
-          );
-        }
-
-        const rawText = textFromToolResult(toolResult);
-        if (!rawText || !rawText.trim()) {
-          throw new BrightDataError(
-            "Bright Data scrape_as_markdown returned empty body",
-            {
-              reasonCode: "target_transient",
-              retryable: true,
-            },
-          );
-        }
-
-        let content = rawText;
-        try {
-          const parsed = JSON.parse(rawText);
-          if (parsed && typeof parsed.content === "string") {
-            content = parsed.content;
-          } else if (parsed && typeof parsed.content === "object" && parsed.content !== null) {
-            content = JSON.stringify(parsed.content);
+        for (let part = 0; part < maxParts; part += 1) {
+          const args: Record<string, any> = { url: scrapeUrl, format };
+          if (next?.snapshot_id) {
+            args.snapshot_id = next.snapshot_id;
+            args.start = next.start ?? content.length;
           }
-        } catch {}
+
+          const toolResult = await withHardTimeout(
+            client.callTool({ name: "web_fetch", arguments: args }, undefined, {
+              timeout: timeoutMs,
+            }),
+            timeoutMs,
+            "Bright Data web_fetch",
+          );
+
+          if ((toolResult as any)?.isError) {
+            const message =
+              textFromToolResult(toolResult) ||
+              "Bright Data web_fetch returned an error";
+            // The first part is the real fetch. A failed continuation must not
+            // discard the 40k already retrieved; return what we have.
+            if (part === 0) throw new Error(message);
+            break;
+          }
+
+          const rawText = textFromToolResult(toolResult);
+          if (!rawText || !rawText.trim()) {
+            if (part === 0) {
+              throw new BrightDataError(
+                "Bright Data web_fetch returned empty body",
+                {
+                  reasonCode: "target_transient",
+                  retryable: true,
+                },
+              );
+            }
+            break;
+          }
+
+          let partContent = rawText;
+          let continuationContent: string | null = null;
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed && typeof parsed.content === "string") {
+              partContent = parsed.content;
+              continuationContent = parsed.content;
+            } else if (
+              parsed &&
+              typeof parsed.content === "object" &&
+              parsed.content !== null
+            ) {
+              partContent = JSON.stringify(parsed.content);
+              continuationContent = partContent;
+            }
+            next =
+              parsed && parsed.next && typeof parsed.next === "object"
+                ? parsed.next
+                : undefined;
+          } catch {
+            next = undefined;
+            if (part > 0) break;
+          }
+
+          if (part > 0 && continuationContent === null) break;
+          content += partContent;
+          if (!next?.snapshot_id || content.length >= maxChars) break;
+        }
+
         return content;
       },
       { throwOnUnavailable: true, throwOnFailure: true },
@@ -1558,7 +1675,7 @@ export async function scrapeAsMarkdown(
     }
   } catch (error) {
     console.warn(
-      `[brightdata] scrape_as_markdown failed for ${scrapeUrl}: ${error instanceof Error ? error.message : String(error)}. Attempting native/tavily fallback...`,
+      `[brightdata] web_fetch failed for ${scrapeUrl}: ${error instanceof Error ? error.message : String(error)}. Attempting native/tavily fallback...`,
     );
   }
 
@@ -1607,6 +1724,11 @@ export async function brightDataSearchDataset(
   searchAfter?: any[],
   timeoutMs: number = 15_000,
 ): Promise<BrightDataDatasetSearchResult | null> {
+  // Hard guard for the cash-billed Marketplace Dataset API. This is the single
+  // choke point used by the retrieval lane, the enrichment dossiers and the
+  // agent tool, so a disabled deployment cannot bill real dollars even if a
+  // caller forgets to check the capability.
+  if (!isBrightDataDatasetEnabled()) return null;
   if (!isBrightDataConfigured() || isBrightDataCoolingDown()) return null;
   const clampedSize = Math.min(10, Math.max(1, size || 10));
 
@@ -1928,6 +2050,8 @@ export type BrightDataBatchResult = {
   content: string;
   format?: "markdown" | "html" | "ld_json" | "text";
   sourceProvider: "brightdata_batch";
+  /** Present when @brightdata/mcp cut the page; read the rest for free. */
+  next?: { snapshot_id?: string; start?: number };
 };
 
 /**
@@ -1991,7 +2115,7 @@ export async function scrapeBatchAsMarkdown(
       if (!scrapeBatchToolAvailable) {
         batchToolState.fallbackMode = "single_page_parallel";
         console.warn(
-          "[brightdata:tool_fallback] scrape_batch not in listTools(); falling back to parallel scrape_as_markdown",
+          "[brightdata:tool_fallback] scrape_batch not in listTools(); falling back to parallel web_fetch",
         );
         const fallbackResults: BrightDataBatchResult[] = (
           await Promise.all(
@@ -2050,6 +2174,7 @@ export async function scrapeBatchAsMarkdown(
             content: item.markdown || item.content || item.text || "",
             format: (item.format as any) || format,
             sourceProvider: "brightdata_batch" as const,
+            next: item.next,
           }))
           .filter((item: BrightDataBatchResult) => item.url);
       } else {
@@ -2064,6 +2189,7 @@ export async function scrapeBatchAsMarkdown(
                 content: item.markdown || item.content || item.text || "",
                 format: (item.format as any) || format,
                 sourceProvider: "brightdata_batch" as const,
+                next: item.next,
               }))
               .filter((item: BrightDataBatchResult) => item.url);
           } catch {
@@ -2075,6 +2201,60 @@ export async function scrapeBatchAsMarkdown(
             }));
           }
         }
+      }
+
+      // @brightdata/mcp >= 4.8 caps the whole scrape_batch result at 40,000
+      // characters shared between pages. Each cut item carries a `next` cursor
+      // that reads the remainder from the saved snapshot at no extra cost, so
+      // Apex keeps the per-page depth it had before the upgrade.
+      if (parsedItems.some((item) => item.next?.snapshot_id)) {
+        const maxChars = boundedNumber(
+          process.env.BRIGHTDATA_WEB_FETCH_MAX_CHARS,
+          200_000,
+          40_000,
+          200_000,
+        );
+        parsedItems = await Promise.all(
+          parsedItems.map(async (item) => {
+            if (!item.next?.snapshot_id) return item;
+            let content = item.content;
+            let next = item.next;
+            for (
+              let part = 0;
+              part < 4 && next?.snapshot_id && content.length < maxChars;
+              part += 1
+            ) {
+              try {
+                const continuation = await withHardTimeout(
+                  client.callTool(
+                    {
+                      name: "web_fetch",
+                      arguments: {
+                        url: item.url,
+                        format: item.format || format,
+                        snapshot_id: next.snapshot_id,
+                        start: next.start ?? content.length,
+                      },
+                    },
+                    undefined,
+                    { timeout: timeoutMs },
+                  ),
+                  timeoutMs,
+                  "Bright Data web_fetch (batch continuation)",
+                );
+                if ((continuation as any)?.isError) break;
+                const raw = textFromToolResult(continuation);
+                if (!raw) break;
+                const parsed = JSON.parse(raw);
+                if (typeof parsed.content === "string") content += parsed.content;
+                next = parsed?.next;
+              } catch {
+                break;
+              }
+            }
+            return { ...item, content, next: undefined };
+          }),
+        );
       }
 
       // A provider can omit a URL entirely, rather than returning it with an
@@ -2151,7 +2331,7 @@ export type BrightDataSearchResult = {
   url: string;
   content: string;
   sourceProvider: "brightdata_search";
-  sourceEngine?: "google" | "bing" | "yandex";
+  sourceEngine?: "google" | "bing";
 };
 
 export type BrightDataSearchOptions = {
@@ -2159,10 +2339,10 @@ export type BrightDataSearchOptions = {
   geoLocation?: string;
   cursor?: string;
   timeoutMs?: number;
-  engine?: "google" | "bing" | "yandex";
+  engine?: "google" | "bing";
   forceEngine?: boolean;
   allowBingFallback?: boolean;
-  onEngineAttempt?: (engine: "google" | "bing" | "yandex") => void;
+  onEngineAttempt?: (engine: "google" | "bing") => void;
   onBingFallback?: (event: { query: string; resultsCount: number }) => void;
   start?: number;
   page?: number;
@@ -2229,7 +2409,7 @@ function normalizeBrightDataSearchResult(item: any): BrightDataSearchResult {
   };
 }
 
-/** Bright Data search_engine accepts a two-letter geo_location value. */
+/** Bright Data search_engine accepts a two-letter `country` value. */
 export function normalizeBrightDataGeoLocation(value?: string) {
   const normalized = String(value || "")
     .trim()
@@ -2257,8 +2437,8 @@ export function normalizeBrightDataGeoLocation(value?: string) {
 }
 
 /**
- * Parses markdown output returned by @brightdata/mcp for non-Google engines (Bing/Yandex).
- * Extracts [Title](url) markdown links and accompanying description text blocks.
+ * Parses markdown output returned by @brightdata/mcp for Bing. Extracts
+ * [Title](url) markdown links and accompanying description text blocks.
  */
 export function parseBingMarkdownResults(
   markdownText: string,
@@ -2343,7 +2523,7 @@ export function parseBingMarkdownResults(
 }
 
 /**
- * FastMCP search argument builder conforming to @brightdata/mcp v4.6.0 search_engine schema:
+ * FastMCP search argument builder conforming to @brightdata/mcp v4.10.0 search_engine schema:
  * query, engine, country, page, time_range.
  */
 export function buildBrightDataSearchArguments(
@@ -2356,12 +2536,8 @@ export function buildBrightDataSearchArguments(
     process.env.BRIGHTDATA_SEARCH_GEO_LOCATION ||
     "us";
   const country = normalizeBrightDataGeoLocation(configuredGeo);
-  const engine =
-    options.engine === "bing"
-      ? "bing"
-      : options.engine === "yandex"
-        ? "yandex"
-        : "google";
+  // @brightdata/mcp v4.10.0 accepts only `bing` or `google` (z.enum, strict).
+  const engine = options.engine === "bing" ? "bing" : "google";
   const rawPage =
     typeof options.page === "number"
       ? options.page
@@ -2378,7 +2554,8 @@ export function buildBrightDataSearchArguments(
       : undefined;
 
   let timeRange = options.timeRange;
-  if ((engine === "bing" || engine === "yandex") && (timeRange === "hour" || timeRange === "month")) {
+  if (engine === "bing" && (timeRange === "hour" || timeRange === "month")) {
+    // Bing supports day/week/year/any only; Google supports hour/month too.
     timeRange = "day";
   }
 
@@ -2434,10 +2611,14 @@ export async function brightDataSearch(
   if (options?.signal?.aborted) return [];
 
   const timeoutMs = options?.timeoutMs || baseTimeoutMs();
-  const defaultEngine =
-    (process.env.BRIGHTDATA_DEFAULT_SEARCH_ENGINE as "google" | "bing" | "yandex") ||
-    "google";
-  let engine = options?.engine || defaultEngine;
+  // @brightdata/mcp v4.10.0 rejects any engine outside bing/google, so an
+  // unknown env value falls back to Google instead of failing Zod validation.
+  const defaultEngine: "google" | "bing" =
+    process.env.BRIGHTDATA_DEFAULT_SEARCH_ENGINE === "bing" ? "bing" : "google";
+  let engine: "google" | "bing" =
+    options?.engine === "bing" || options?.engine === "google"
+      ? options.engine
+      : defaultEngine;
   if (isStickyBingActive() && engine === "google" && !options?.forceEngine) {
     engine = "bing";
   }
@@ -2448,7 +2629,7 @@ export async function brightDataSearch(
     engine === "google";
 
   const runSearch = async (
-    activeEngine: "google" | "bing" | "yandex",
+    activeEngine: "google" | "bing",
   ): Promise<BrightDataSearchResult[]> => {
     options?.onEngineAttempt?.(activeEngine);
     const searchRes = await withBrightDataClient(
@@ -2513,7 +2694,7 @@ export async function brightDataSearch(
             ? parsed
             : parsed?.organic || parsed?.results || [];
         } catch {
-          if (activeEngine === "bing" || (activeEngine as string) === "yandex") {
+          if (activeEngine === "bing") {
             const mdResults = parseBingMarkdownResults(textResult);
             if (mdResults.length > 0) return mdResults;
           }

@@ -44,7 +44,6 @@ import {
   brightDataSearchBatch,
   brightDataGetPersonProfilesBatch,
   brightDataGetCompanyProfile,
-  brightDataSearchDataset,
   brightDataSearchScrapers,
   brightDataGetScraperDetails,
   brightDataRunScraper,
@@ -55,20 +54,6 @@ import {
   brightDataScrapeAsHtml,
   brightDataScrapeAsLdJson,
   brightDataScrapeAsText,
-  brightDataBrowserNavigate,
-  brightDataBrowserSnapshot,
-  brightDataBrowserClick,
-  brightDataBrowserType,
-  brightDataBrowserFillForm,
-  brightDataBrowserWaitForRef,
-  brightDataBrowserScroll,
-  brightDataBrowserScrollToRef,
-  brightDataBrowserGetText,
-  brightDataBrowserGetHtml,
-  brightDataBrowserScreenshot,
-  brightDataBrowserNetworkRequests,
-  brightDataBrowserGoBack,
-  brightDataBrowserGoForward,
   getBrightDataCapabilities,
   getBrightDataStatus,
   isBrightDataConfigured,
@@ -649,13 +634,13 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
     category: "search",
     readOnly: true,
     description:
-      "Execute Google, Bing, or Yandex SERP search(es) via Bright Data MCP. Supports a single query or a parallel batch array of queries (up to 10).",
+      "Execute Google or Bing SERP search(es) via Bright Data MCP. Supports a single query or a parallel batch array of queries (up to 10).",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Single search query (use either query or queries)." },
         queries: { type: "array", items: { type: "string" }, description: "Array of 1-10 queries for parallel batch search." },
-        engine: { type: "string", enum: ["google", "bing", "yandex"], description: "Search engine (default google)." },
+        engine: { type: "string", enum: ["google", "bing"], description: "Search engine (default google)." },
         country: { type: "string", description: "Optional 2-letter or country geo code (e.g. 'gb', 'us', 'de')." },
         limit: { type: "number", description: "Max results per query (default 10)." },
       },
@@ -676,7 +661,7 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
       ctx.searchQueries.push(...queries);
       emitHarnessLog(ctx, "search", `brightdata_search (${queries.length} quer${queries.length === 1 ? "y" : "ies"})`);
 
-      const engine = args.engine === "bing" || args.engine === "yandex" ? args.engine : "google";
+      const engine = args.engine === "bing" ? "bing" : "google";
       const country = typeof args.country === "string" && args.country.trim() ? args.country.trim() : undefined;
       const limit = Math.min(Math.max(Number(args.limit || 10), 1), 20);
 
@@ -706,13 +691,20 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
         };
       }
 
-      const batchMap = await brightDataSearchBatch(queries, {
-        engine: engine === "bing" ? "bing" : "google",
-        country,
-        signal: ctx.abortSignal,
-      });
+      // search_engine_batch accepts at most 5 queries per MCP call, so a
+      // 10-query tool request is dispatched as two sequential batches.
+      const batchEntries: Array<[string, any[]]> = [];
+      for (let offset = 0; offset < queries.length; offset += 5) {
+        const chunk = queries.slice(offset, offset + 5);
+        const partial = await brightDataSearchBatch(chunk, {
+          engine: engine === "bing" ? "bing" : "google",
+          country,
+          signal: ctx.abortSignal,
+        });
+        batchEntries.push(...partial.entries());
+      }
       ctx.brightDataLatencyMs += Date.now() - started;
-      const mapped = Array.from(batchMap.entries()).map(([batchQuery, items]) => {
+      const mapped = batchEntries.map(([batchQuery, items]) => {
         const rows = (items || []).slice(0, limit).map((r) => {
           if (r.url) ctx.rawCandidateUrls.add(r.url);
           const idKey = canonicalLinkedInIdentity(r.url);
@@ -734,22 +726,25 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
     name: "brightdata_scrapers",
     category: "search",
     description:
-      "Discover and run Bright Data specialized catalog scrapers or query structured datasets (e.g. LinkedIn, Crunchbase). Supports action: search | details | run | progress | results | dataset_query.",
+      "Discover and run Bright Data specialized catalog scrapers (e.g. LinkedIn, Crunchbase). Supports action: search | details | run | progress | results. Use the collection_methods returned by search as method.",
     inputSchema: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["search", "details", "run", "progress", "results", "dataset_query"],
+          enum: ["search", "details", "run", "progress", "results"],
           description: "Scraper operation to perform.",
         },
         query: { type: "string", description: "For action='search': catalog search keyword." },
         scraper_id: { type: "string", description: "For details/run: Bright Data scraper ID." },
+        method: {
+          type: "string",
+          description:
+            "For details/run: scraper collection method from search results (default collect_by_url).",
+        },
         inputs: { type: "array", items: { type: "object" }, description: "For run: input records." },
+        limit: { type: "number", description: "For search/run: max results or records per input (1-50)." },
         snapshot_id: { type: "string", description: "For progress/results: snapshot ID returned by run." },
-        dataset: { type: "string", description: "For dataset_query: dataset name (e.g. 'linkedin_profiles')." },
-        filter: { type: "object", description: "For dataset_query: dataset filter tree." },
-        limit: { type: "number", description: "For dataset_query: row limit (default 15)." },
       },
       required: ["action"],
     },
@@ -790,25 +785,6 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
         if (action === "results") {
           const rows = await brightDataGetScraperResults(String(args.snapshot_id || ""));
           return { count: Array.isArray(rows) ? rows.length : 0, rows: Array.isArray(rows) ? rows.slice(0, 25) : rows };
-        }
-        if (action === "dataset_query") {
-          if (!isBrightDataPro()) {
-            return { available: false, reason: "Bright Data Pro plan is required for dataset_query." };
-          }
-          const dataset = String(args.dataset || "linkedin_profiles");
-          const dsResult = await brightDataSearchDataset(
-            dataset,
-            args.filter || {},
-            Number(args.limit || 10),
-          );
-          const hits = Array.isArray(dsResult?.hits) ? dsResult.hits : [];
-          ctx.brightDataSuccesses += hits.length;
-          return {
-            dataset,
-            totalHits: dsResult?.total_hits,
-            count: hits.length,
-            rows: hits.slice(0, 25),
-          };
         }
         throw new Error(`Unknown brightdata_scrapers action: ${action}`);
       } finally {
@@ -1127,122 +1103,6 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
         snippets: extracted.snippets,
         classification,
       };
-    },
-  },
-
-  {
-    name: "brightdata_browser",
-    category: "enrichment",
-    description:
-      "Control Bright Data Cloud Scraping Browser for interactive JS-rendered pages. Supports action: navigate | snapshot | get_text | get_html | click | type | fill_form | scroll | wait_for | screenshot | network_requests | go_back | go_forward.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: [
-            "navigate",
-            "snapshot",
-            "get_text",
-            "get_html",
-            "click",
-            "type",
-            "fill_form",
-            "scroll",
-            "wait_for",
-            "screenshot",
-            "network_requests",
-            "go_back",
-            "go_forward",
-          ],
-        },
-        url: { type: "string", description: "For action='navigate'." },
-        ref: { type: "string", description: "Element ref from snapshot for click/type/wait_for." },
-        element: { type: "string", description: "Element description for click/type/wait_for." },
-        text: { type: "string", description: "Text to type or wait for." },
-        submit: { type: "boolean", description: "Submit after typing." },
-        fields: { type: "array", items: { type: "object" }, description: "For fill_form: [{ ref, element, type, value }]." },
-        direction: { type: "string", enum: ["up", "down"], description: "For scroll." },
-        selector: { type: "string", description: "CSS selector for wait_for / scroll_to_ref." },
-        timeout_ms: { type: "number", description: "Wait timeout in ms." },
-      },
-      required: ["action"],
-    },
-    handler: async (args, ctx) => {
-      if (!isBrightDataConfigured()) {
-        return { available: false, reason: "Bright Data API token is not configured." };
-      }
-      const action = String(args.action || "");
-      const started = Date.now();
-      ctx.brightDataCalls += 1;
-      try {
-        switch (action) {
-          case "navigate": {
-            const safeUrl = assertSafeExternalUrl(String(args.url || ""));
-            return { result: await brightDataBrowserNavigate(safeUrl, args.country ? String(args.country) : undefined) };
-          }
-          case "snapshot":
-            return { snapshot: truncateText(await brightDataBrowserSnapshot(), 10000) };
-          case "get_text":
-            return { text: truncateText(await brightDataBrowserGetText(), 10000) };
-          case "get_html":
-            return { html: truncateText(await brightDataBrowserGetHtml(), 10000) };
-          case "click":
-            return {
-              result: await brightDataBrowserClick(
-                String(args.ref || ""),
-                String(args.element || args.ref || "element"),
-              ),
-            };
-          case "type":
-            return {
-              result: await brightDataBrowserType(
-                String(args.ref || ""),
-                String(args.element || args.ref || "input"),
-                String(args.text || ""),
-                args.submit !== undefined ? Boolean(args.submit) : undefined,
-              ),
-            };
-          case "fill_form":
-            return {
-              result: await brightDataBrowserFillForm(
-                Array.isArray(args.fields) ? (args.fields as any) : [],
-              ),
-            };
-          case "scroll":
-            if (args.selector && !args.direction) {
-              return {
-                result: await brightDataBrowserScrollToRef(
-                  String(args.selector),
-                  String(args.element || args.selector || "element"),
-                ),
-              };
-            }
-            return {
-              result: await brightDataBrowserScroll(),
-            };
-          case "wait_for":
-            return {
-              result: await brightDataBrowserWaitForRef(
-                String(args.ref || args.selector || ""),
-                String(args.element || args.ref || args.selector || "element"),
-                args.timeout_ms ? Math.ceil(Number(args.timeout_ms) / 1000) : undefined,
-              ),
-            };
-          case "screenshot":
-            return { result: await brightDataBrowserScreenshot() };
-          case "network_requests":
-            return { requests: await brightDataBrowserNetworkRequests() };
-          case "go_back":
-            return { result: await brightDataBrowserGoBack() };
-          case "go_forward":
-            return { result: await brightDataBrowserGoForward() };
-          default:
-            throw new Error(`Unknown browser action: ${action}`);
-        }
-      } finally {
-        ctx.brightDataLatencyMs += Date.now() - started;
-      }
     },
   },
 

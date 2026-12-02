@@ -11,6 +11,7 @@ import {
   executeBrightDataSearchWithRetry,
   getTraceBrightDataStatus,
   isBrightDataPro,
+  isBrightDataDatasetEnabled,
   brightDataSearchDataset,
   type BrightDataSearchResult,
   type BrightDataSearchOptions,
@@ -1257,7 +1258,12 @@ export async function executeRetrieveStage(
   const executeBrightDataDatasetLane = async (
     plans: { plan: (typeof roundPlans)[0]; index: number }[],
   ) => {
-    if (plans.length === 0 || (!isBrightDataPro() && !ports?.brightDataSearchDataset)) return;
+    if (
+      plans.length === 0 ||
+      !isBrightDataDatasetEnabled() ||
+      (!isBrightDataPro() && !ports?.brightDataSearchDataset)
+    )
+      return;
 
     const zeroHitSkipThreshold = Math.floor(
       Number(process.env.BRIGHTDATA_DATASET_ZERO_HIT_SKIP ?? 1),
@@ -1452,7 +1458,8 @@ export async function executeRetrieveStage(
     ),
   );
   const hasDatasetCapability =
-    isBrightDataPro() || Boolean(ports?.brightDataSearchDataset);
+    isBrightDataDatasetEnabled() &&
+    (isBrightDataPro() || Boolean(ports?.brightDataSearchDataset));
   const datasetPlans =
     hasDatasetCapability && canAttemptBD
       ? roundPlans

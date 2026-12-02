@@ -125,7 +125,18 @@ test("WS3: isParkWithheldEnabled defaults to true and honors house-style disable
   }
 });
 
-test("WS3: lookupPersonDatasetDossier queries gd_l1viktl72bvl7bjuj0 with exact URL filter", async () => {
+test("WS3: lookupPersonDatasetDossier queries gd_l1viktl72bvl7bjuj0 with exact URL filter", async (t) => {
+  // The cash-billed dataset lane is opt-in; this test covers its mechanics.
+  const origDatasetEnabled = process.env.BRIGHTDATA_DATASET_ENABLED;
+  process.env.BRIGHTDATA_DATASET_ENABLED = "true";
+  t.after(() => {
+    if (origDatasetEnabled !== undefined) {
+      process.env.BRIGHTDATA_DATASET_ENABLED = origDatasetEnabled;
+    } else {
+      delete process.env.BRIGHTDATA_DATASET_ENABLED;
+    }
+  });
+
   let calledDatasetId = "";
   let calledFilter: any = null;
   let calledTimeout = 0;
@@ -215,9 +226,11 @@ test("WS3: processParkedCandidates revives parked candidate using dossier eviden
   // Ensure LEAD_PARK_WITHHELD is enabled
   const orig = process.env.LEAD_PARK_WITHHELD;
   const origCap = process.env.LEAD_MAX_REINJECTED_PER_ROUND;
+  const origDatasetEnabled = process.env.BRIGHTDATA_DATASET_ENABLED;
   try {
     process.env.LEAD_PARK_WITHHELD = "true";
     process.env.LEAD_MAX_REINJECTED_PER_ROUND = "6";
+    process.env.BRIGHTDATA_DATASET_ENABLED = "true";
 
     const reInjected = await processParkedCandidates(sessionCtx, 0, 2);
 
@@ -241,6 +254,8 @@ test("WS3: processParkedCandidates revives parked candidate using dossier eviden
     else delete process.env.LEAD_PARK_WITHHELD;
     if (origCap !== undefined) process.env.LEAD_MAX_REINJECTED_PER_ROUND = origCap;
     else delete process.env.LEAD_MAX_REINJECTED_PER_ROUND;
+    if (origDatasetEnabled !== undefined) process.env.BRIGHTDATA_DATASET_ENABLED = origDatasetEnabled;
+    else delete process.env.BRIGHTDATA_DATASET_ENABLED;
   }
 });
 
@@ -273,9 +288,11 @@ test("WS2: dataset lane consumes cooldown streak and skips when threshold reache
 
   const origSkip = process.env.BRIGHTDATA_DATASET_ZERO_HIT_SKIP;
   const origPlan = process.env.BRIGHTDATA_PLAN;
+  const origDatasetEnabled = process.env.BRIGHTDATA_DATASET_ENABLED;
   try {
     process.env.BRIGHTDATA_DATASET_ZERO_HIT_SKIP = "1";
     process.env.BRIGHTDATA_PLAN = "pro";
+    process.env.BRIGHTDATA_DATASET_ENABLED = "true";
 
     // Dynamic import of executeRetrieveStage
     const { executeRetrieveStage } = await import("../server/leadSearch/stages/retrieveStage.js");
@@ -315,6 +332,8 @@ test("WS2: dataset lane consumes cooldown streak and skips when threshold reache
     else delete process.env.BRIGHTDATA_DATASET_ZERO_HIT_SKIP;
     if (origPlan !== undefined) process.env.BRIGHTDATA_PLAN = origPlan;
     else delete process.env.BRIGHTDATA_PLAN;
+    if (origDatasetEnabled !== undefined) process.env.BRIGHTDATA_DATASET_ENABLED = origDatasetEnabled;
+    else delete process.env.BRIGHTDATA_DATASET_ENABLED;
   }
 });
 

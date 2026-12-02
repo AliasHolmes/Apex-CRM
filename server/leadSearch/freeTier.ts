@@ -34,7 +34,7 @@ export const brightDataFreeTierCapabilities = (): FreeTierCapabilities => ({
   supported: [
     'search_engine',
     'search_engine_batch',
-    'scrape_as_markdown',
+    'web_fetch',
     'scrape_batch',
     'run_scraper',
     'structured_linkedin',

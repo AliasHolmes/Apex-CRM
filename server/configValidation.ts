@@ -74,6 +74,15 @@ export function validateEngineConfig(): string[] {
     }
   }
 
+  const datasetRaw = String(process.env.BRIGHTDATA_DATASET_ENABLED || "")
+    .trim()
+    .toLowerCase();
+  if (datasetRaw === "true") {
+    warnings.push(
+      'BRIGHTDATA_DATASET_ENABLED="true": the Marketplace Dataset API bills real dollars instead of monthly credits. Confirm the account has an intended budget before mining.',
+    );
+  }
+
   if (
     String(process.env.PROVIDER_CREDIT_RESERVATION || "")
       .trim()

@@ -292,7 +292,7 @@ test("Bright Data classifies target gateway and malformed search responses as re
     "status 503 Service Unavailable",
     "504 Gateway Timeout",
     "fetch failed",
-    "Bright Data scrape_as_markdown returned empty body",
+    "Bright Data web_fetch returned empty body",
   ]) {
     const classified = classifyBrightDataError(new Error(message));
     assert.strictEqual(classified.reasonCode, "target_transient");
@@ -640,7 +640,7 @@ test("scrape_batch falls back to parallel single-page when scrape_batch is NOT a
     return {
       tools: [
         {
-          name: "scrape_as_markdown",
+          name: "web_fetch",
           description: "Scrape single URL",
           inputSchema: {} as any,
         },
@@ -661,7 +661,7 @@ test("scrape_batch falls back to parallel single-page when scrape_batch is NOT a
     "https://example.com/2",
   ]);
 
-  assert.ok(toolCalls.includes("scrape_as_markdown"));
+  assert.ok(toolCalls.includes("web_fetch"));
   assert.strictEqual(toolCalls.includes("scrape_batch"), false);
   assert.strictEqual(results.length, 2);
   assert.strictEqual(results[0].content, "single page content");
@@ -707,7 +707,7 @@ test("Per-child partial-failure retry in batch scrape path", async (t) => {
         ],
       } as any;
     }
-    if (params.name === "scrape_as_markdown") {
+    if (params.name === "web_fetch") {
       return {
         content: [{ type: "text", text: "retried single page content" }],
       } as any;
@@ -721,7 +721,7 @@ test("Per-child partial-failure retry in batch scrape path", async (t) => {
   ]);
 
   assert.ok(toolCalls.includes("scrape_batch"));
-  assert.ok(toolCalls.includes("scrape_as_markdown"));
+  assert.ok(toolCalls.includes("web_fetch"));
   assert.strictEqual(results.length, 2);
   assert.strictEqual(results[0].url, "https://example.com/1");
   assert.strictEqual(results[0].content, "valid content");
@@ -776,7 +776,7 @@ test("Batch scraping retries a requested URL that the provider omits entirely", 
     "https://example.com/2",
   ]);
 
-  assert.deepStrictEqual(toolCalls, ["scrape_batch", "scrape_as_markdown"]);
+  assert.deepStrictEqual(toolCalls, ["scrape_batch", "web_fetch"]);
   assert.deepStrictEqual(
     results.map((result: { url: string }) => result.url),
     ["https://example.com/1", "https://example.com/2"],
@@ -977,6 +977,41 @@ test("buildBrightDataSearchArguments preserves explicit engine choice", () => {
     engine: "bing",
   });
   assert.strictEqual(bingArgs.engine, "bing");
+
+  // @brightdata/mcp v4.10.0 z.enum only allows bing/google.
+  const unsupportedArgs = buildBrightDataSearchArguments("test query", {
+    engine: "yandex" as any,
+  });
+  assert.strictEqual(unsupportedArgs.engine, "google");
+});
+
+test("buildBrightDataSearchArguments clamps only Bing time_range values", () => {
+  // Google supports hour/month (google_tbs); Bing rejects them via superRefine.
+  assert.strictEqual(
+    buildBrightDataSearchArguments("q", { engine: "google", timeRange: "hour" })
+      .time_range,
+    "hour",
+  );
+  assert.strictEqual(
+    buildBrightDataSearchArguments("q", { engine: "google", timeRange: "month" })
+      .time_range,
+    "month",
+  );
+  assert.strictEqual(
+    buildBrightDataSearchArguments("q", { engine: "bing", timeRange: "hour" })
+      .time_range,
+    "day",
+  );
+  assert.strictEqual(
+    buildBrightDataSearchArguments("q", { engine: "bing", timeRange: "month" })
+      .time_range,
+    "day",
+  );
+  assert.strictEqual(
+    buildBrightDataSearchArguments("q", { engine: "bing", timeRange: "year" })
+      .time_range,
+    "year",
+  );
 });
 
 test("search telemetry tracking distinguishes Google primary vs Bing rescue accurately", async () => {
@@ -1655,7 +1690,7 @@ test("scrapeBatchAsMarkdown and brightDataScrapeAsLdJson support ld_json, html, 
         inputSchema: {} as any,
       },
       {
-        name: "scrape_as_markdown",
+        name: "web_fetch",
         description: "Scrape single URL",
         inputSchema: {} as any,
       },
@@ -1682,7 +1717,7 @@ test("scrapeBatchAsMarkdown and brightDataScrapeAsLdJson support ld_json, html, 
         ],
       } as any;
     }
-    if (params.name === "scrape_as_markdown") {
+    if (params.name === "web_fetch") {
       singleArgsCalled = params.arguments;
       const args = (params.arguments || {}) as Record<string, any>;
       return {
@@ -1723,22 +1758,25 @@ test("scrapeBatchAsMarkdown and brightDataScrapeAsLdJson support ld_json, html, 
   assert.strictEqual(singleArgsCalled.format, "text");
 });
 
-test("getBrightDataCapabilities surfaces all 30 Pro tools and integrates runtime listTools discovery", async (t) => {
+test("getBrightDataCapabilities surfaces only the credit-covered allowlist and never re-admits removed tools", async (t) => {
   t.after(restoreMocks);
   resetBrightDataModuleState();
   process.env.BRIGHTDATA_API_TOKEN = "test-token";
   process.env.BRIGHTDATA_PLAN = "pro";
   process.env.BRIGHTDATA_MCP_TRANSPORT = "local";
+  delete process.env.BRIGHTDATA_DATASET_ENABLED;
 
-  assert.strictEqual(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.length, 30);
-  assert.ok(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("scraping_browser_navigate"));
+  assert.strictEqual(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.length, 10);
+  assert.ok(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("web_fetch"));
   assert.ok(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("search_scrapers"));
-  assert.ok(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("chatgpt_ai_insights"));
+  assert.equal(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("scraping_browser_navigate"), false);
+  assert.equal(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("chatgpt_ai_insights"), false);
+  assert.equal(bd.BRIGHTDATA_PRO_SUPPORTED_TOOLS.includes("search_dataset"), false);
 
   const initialCaps = bd.getBrightDataCapabilities();
   assert.strictEqual(initialCaps.plan, "pro");
   if (initialCaps.plan === "pro") {
-    assert.ok(initialCaps.supportedTools.includes("scraping_browser_fill_form"));
+    assert.ok(initialCaps.supportedTools.includes("web_fetch"));
     assert.ok(initialCaps.supportedTools.includes("get_scraper_details"));
   }
 
@@ -1746,16 +1784,21 @@ test("getBrightDataCapabilities surfaces all 30 Pro tools and integrates runtime
   Client.prototype.listTools = async () => ({
     tools: [
       { name: "custom_account_tool", inputSchema: {} as any },
+      { name: "search_dataset", inputSchema: {} as any },
       { name: "search_engine", inputSchema: {} as any },
     ],
   });
 
   const discoveredCaps = await bd.discoverBrightDataCapabilities();
   assert.ok(discoveredCaps.discoveredTools);
-  assert.ok(discoveredCaps.discoveredTools.includes("custom_account_tool"));
+  // Discovery is intersected with the allowlist, so a tool the deployment
+  // removed can never come back through a provider listTools response.
+  assert.equal(discoveredCaps.discoveredTools.includes("custom_account_tool"), false);
+  assert.equal(discoveredCaps.discoveredTools.includes("search_dataset"), false);
+  assert.deepStrictEqual(discoveredCaps.discoveredTools, ["search_engine"]);
   if (discoveredCaps.plan === "pro") {
-    assert.ok(discoveredCaps.supportedTools.includes("custom_account_tool"));
-    assert.ok(discoveredCaps.unavailableTools.includes("scraping_browser_fill_form"));
+    assert.deepStrictEqual(discoveredCaps.supportedTools, ["search_engine"]);
+    assert.ok(discoveredCaps.unavailableTools.includes("web_fetch"));
   }
 });
 

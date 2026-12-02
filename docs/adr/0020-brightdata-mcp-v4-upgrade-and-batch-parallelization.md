@@ -4,7 +4,10 @@ Date: 2026-11-08
 
 ## Status
 
-Accepted (amends ADR-0007, ADR-0008, ADR-0012, and ADR-0013)
+Accepted (amends ADR-0007, ADR-0008, ADR-0012, and ADR-0013). Sections 7-9 are
+superseded by ADR-0023, which replaces the 30-tool surface with a credit-covered
+allowlist, retires the agent-facing browser and dataset tools, and renames
+`scrape_as_markdown` to `web_fetch`.
 
 ## Scope
 

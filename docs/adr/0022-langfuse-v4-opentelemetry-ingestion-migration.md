@@ -23,7 +23,7 @@ This ADR documents the migration of Apex CRM's telemetry layer from the deprecat
 
 ## Context
 
-Apex CRM integrates with Langfuse to provide real-time observability into LLM execution across all configured providers (OmniRoute Gemini 3.8 Flash High, Byesu GPT-6.1, OpenRouter, and Groq). Observability is essential for monitoring prompt token consumption, latency regressions, provider failovers, reasoning chains, and judge qualification accuracy during multi-round prospect mining.
+Apex CRM integrates with Langfuse to provide real-time observability into LLM execution across all configured providers (OmniRoute Gemini 4 Hydrogen, Byesu GPT-6.1, OpenRouter, and Groq). Observability is essential for monitoring prompt token consumption, latency regressions, provider failovers, reasoning chains, and judge qualification accuracy during multi-round prospect mining.
 
 ### 1. Langfuse v3 Batch API Sunset & HTTP 410 Gone
 
@@ -137,7 +137,7 @@ Within `spans[0]`:
   - On error: `{ code: 2, message: payload.errorMessage }` (`STATUS_CODE_ERROR`).
 - **GenAI Semantic Convention Attributes**:
   - `gen_ai.system`: `stringValue: payload.provider` (e.g. `"omniroute"`, `"byesu"`, `"groq"`).
-  - `gen_ai.request.model`: `stringValue: payload.model` (e.g. `"gemini-3.8-flash-high"`, `"gpt-6.1-sol"`).
+  - `gen_ai.request.model`: `stringValue: payload.model` (e.g. `"gemini-4-hydrogen-sonar"`, `"gpt-6.1-sol"`).
   - `gen_ai.usage.input_tokens`: `intValue: Math.max(0, payload.inputTokens || 0)`.
   - `gen_ai.usage.output_tokens`: `intValue: Math.max(0, payload.outputTokens || 0)`.
   - `gen_ai.usage.total_tokens`: `intValue: Math.max(0, payload.totalTokens || 0)`.

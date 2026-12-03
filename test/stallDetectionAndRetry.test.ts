@@ -16,7 +16,7 @@ test('LLMStallError has correct properties and is recognized by isStallError and
   const dummyProvider = {
     id: 'primary' as const,
     name: 'OmniRoute',
-    model: 'gemini-3.8-flash-high',
+    model: 'gemini-4-hydrogen-sonar',
     baseUrl: 'http://localhost:20128/v1',
     apiKey: 'dummy-key',
   };
@@ -99,7 +99,7 @@ test('Same-model retry on Gemini first when initial Gemini call stalls, succeedi
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
     process.env.BYESU_API_KEY = 'test-byesu-key';
     process.env.BYESU_BASE = 'https://byesu.com/v1';
     process.env.LLM_STALL_TIMEOUT_MS = '150';
@@ -170,7 +170,7 @@ test('Repeated stall on Gemini delegates to Byesu (gpt-6.1-sol) in failsafeTier'
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
     process.env.BYESU_API_KEY = 'test-byesu-key';
     process.env.BYESU_BASE = 'https://byesu.com/v1';
     process.env.LLM_STALL_TIMEOUT_MS = '150';
@@ -243,7 +243,7 @@ test('OmniRoute keepalive chunks (choices: []) reset stream inactivity and preve
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
     process.env.LLM_STALL_TIMEOUT_MS = '200';
     process.env.LLM_STALL_INACTIVITY_MS = '200';
 
@@ -299,7 +299,7 @@ test('OmniRoute SSE comment keepalives (: keepalive) reset stream inactivity', a
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
     process.env.LLM_STALL_TIMEOUT_MS = '200';
     process.env.LLM_STALL_INACTIVITY_MS = '200';
 
@@ -353,7 +353,7 @@ test('Reasoning deltas reset inactivity and do not pollute accumulated text outp
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
     process.env.LLM_STALL_TIMEOUT_MS = '200';
     process.env.LLM_STALL_INACTIVITY_MS = '200';
 
@@ -400,11 +400,13 @@ test('Reasoning deltas reset inactivity and do not pollute accumulated text outp
   }
 });
 
-test('sanitizeModelName cleanly aliases gemini-3.8-flash-n to gemini-3.8-flash-high', () => {
-  assert.equal(sanitizeModelName('gemini-3.8-flash-n'), 'gemini-3.8-flash-high');
-  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-n'), 'gemini-3.8-flash-high');
-  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-3.8-flash-high');
-  assert.equal(sanitizeModelName('gemini-3.8-flash-high'), 'gemini-3.8-flash-high');
+test('sanitizeModelName strips antigravity/ prefix and aliases deprecated Gemini 3.8 tags to gemini-4-hydrogen-sonar', () => {
+  assert.equal(sanitizeModelName('gemini-3.8-flash-n'), 'gemini-4-hydrogen-sonar');
+  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-n'), 'gemini-4-hydrogen-sonar');
+  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
+  assert.equal(sanitizeModelName('gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
+  assert.equal(sanitizeModelName('antigravity/gemini-4-hydrogen-sonar'), 'gemini-4-hydrogen-sonar');
+  assert.equal(sanitizeModelName('gemini-4-hydrogen-sonar'), 'gemini-4-hydrogen-sonar');
   assert.equal(sanitizeModelName('gpt-6.1-sol'), 'gpt-6.1-sol');
 });
 
@@ -425,7 +427,7 @@ test('Judge stage on reasoning models allocates at least 40k max_tokens headroom
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-3.8-flash-high';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
 
     let capturedMaxTokens: number | undefined;
     globalThis.fetch = async (_url, init) => {

@@ -8,7 +8,7 @@ Accepted (amends ADR-0016; amended by ADR-0018 for 150s–180s dynamic timeout s
 
 ## Scope
 
-This ADR covers resilience, throughput, and accuracy upgrades to the discovery engine under OmniRoute Gemini 3.8 Flash High primary execution:
+This ADR covers resilience, throughput, and accuracy upgrades to the discovery engine under OmniRoute Gemini 4 Hydrogen primary execution:
 - 1-candidate micro-batching for finalist judging (`FINALIST_JUDGE_MICRO_BATCH_SIZE=1`) across 8 parallel slots in [`server/leadSearch/stages/judgeStage.ts`](../../server/leadSearch/stages/judgeStage.ts)
 - Dynamic judge timeout scaling (120s floor for 1 candidate, updated to 150s–180s dynamic in ADR-0018) in [`server/services/llm.ts`](../../server/services/llm.ts)
 - Clausal intent tail isolation and automatic soft signal extraction in [`server/leadSearch/prospectContract.ts`](../../server/leadSearch/prospectContract.ts)
@@ -21,10 +21,10 @@ This ADR covers resilience, throughput, and accuracy upgrades to the discovery e
 
 ## Context
 
-Following the transition to OmniRoute proxying `gemini-3.8-flash-high` with unconstrained reasoning (`TASK_REASONING_EFFORT='high'`) across 8 concurrent slots (ADR-0016), live discovery sessions on complex, non-agency briefs revealed several operational bottlenecks and accuracy edge-cases:
+Following the transition to OmniRoute proxying `gemini-4-hydrogen-sonar` with unconstrained reasoning (`TASK_REASONING_EFFORT='high'`) across 8 concurrent slots (ADR-0016), live discovery sessions on complex, non-agency briefs revealed several operational bottlenecks and accuracy edge-cases:
 
 1. **Reasoning Thrashing on Multi-Candidate Micro-Batches**:
-   With `TASK_REASONING_EFFORT='high'`, Gemini 3.8 Flash High produces 8,000 to 15,000 reasoning tokens per prompt. In batches of 2 or 3 candidates, the combinatorial evaluation of multiple candidate careers against complex contracts pushed single-call durations to 120-180 seconds, risking provider timeouts and stalling the rolling pool early-stop mechanism.
+   With `TASK_REASONING_EFFORT='high'`, Gemini 4 Hydrogen produces 8,000 to 15,000 reasoning tokens per prompt. In batches of 2 or 3 candidates, the combinatorial evaluation of multiple candidate careers against complex contracts pushed single-call durations to 120-180 seconds, risking provider timeouts and stalling the rolling pool early-stop mechanism.
 2. **Clausal Intent Contamination**:
    Briefs containing conversational intent phrases (e.g. *"Heads of People at Series B SaaS companies who post about compensation benchmarks"*) had the trailing clause (*"who post about compensation benchmarks"*) appended to the target company name or industry slot during deterministic contract compilation. This produced corrupted search queries (`site:linkedin.com/in "Series B SaaS companies who post about"`) and caused downstream company attribution to fail.
 3. **Prepositional Company Extraction Confusion**:

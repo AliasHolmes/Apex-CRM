@@ -23,7 +23,7 @@ This ADR covers architectural resilience, contract compiler token headroom, and 
 Forensic telemetry analysis of mining session `7885bcac` (5-predicate B2B outbound agency brief) demonstrated high yield (**20/20 verified leads** delivered in 2 rounds over 20m 51s with an 80.9% drop in token burn to 4,505 tok/lead). However, the session recorded 5 LLM errors (1 compiler truncation + 4 incremental judge timeouts):
 
 1. **Contract Compiler Output Truncation**:
-   The prompt compiler ceiling was hardcoded at `Math.max(2500, Math.ceil(contractPrompt.length / 2))`. For multi-predicate briefs (e.g. founder title, 3–12 headcount, US/UK geo, Clay/Instantly/Smartlead stack, and high software task costs), Gemini 3.8 Flash High generating internal thinking tokens alongside an extensive schema exceeded 2,500 tokens, triggering OmniRoute `finish_reason: length`.
+   The prompt compiler ceiling was hardcoded at `Math.max(2500, Math.ceil(contractPrompt.length / 2))`. For multi-predicate briefs (e.g. founder title, 3–12 headcount, US/UK geo, Clay/Instantly/Smartlead stack, and high software task costs), Gemini 4 Hydrogen generating internal thinking tokens alongside an extensive schema exceeded 2,500 tokens, triggering OmniRoute `finish_reason: length`.
 2. **Incremental Judge Single-Candidate Timeouts**:
    Bright Data Pro Tier 3 enrichment returned comprehensive LinkedIn profiles exceeding 15,000 characters. Single-candidate judging (`batch.length === 1`) under `TASK_REASONING_EFFORT='high'` required 130–145 seconds to cross-evaluate all 5 predicates. Because the single-candidate timeout floor was hardcoded at 120s, `AbortController` aborted the HTTP stream at exactly 120.1s.
 3. **Dual-Layer Clamping Bug in `llm.ts`**:

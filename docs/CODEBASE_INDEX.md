@@ -41,7 +41,7 @@ Primary reference docs:
   signature/market-slice caches, saturation response, queue-wait telemetry),
   post-overhaul remediation (8-slot extraction, judge coalescing, post-intent parallelism,
   retrieval streaming, DB lifecycle, delta hydration), the grounded engine-write invariant (ADR-0015),
-  OmniRoute primary architecture with unconstrained Gemini 3.8 Flash High reasoning (ADR-0016),
+  OmniRoute primary architecture with unconstrained Gemini 4 Hydrogen reasoning (ADR-0016),
   High-Concurrency Micro-Splitting, Intent Isolation, and Cooldown Resilience (ADR-0017),
   LLM Error Elimination, Nuance Preservation, and Dynamic Timeout Hardening (ADR-0018),
   Single-Candidate Timeout Headroom (210s) and Cross-Provider Judge Retry Escalation (ADR-0019),
@@ -76,7 +76,7 @@ carried forward in Section 9 below. Recover them from git history if the detail 
   pre-migration backups pruned to 3) · TypeScript, run by `node`
 - **Retrieval/LLM**: Tavily (search + extract), Bright Data MCP v4.10 (credit-covered search/fetch/scraper tools;
   cash-billed dataset lane off by default),
-  cross-round query retrieval cache, OpenAI-compatible LLM with OmniRoute primary (Gemini 3.8 Flash High ·
+  cross-round query retrieval cache, OpenAI-compatible LLM with OmniRoute primary (Gemini 4 Hydrogen ·
   8 runtime slots, unconstrained 65k output tokens), Byesu secondary fallback (GPT-6.1 ·
   8 runtime slots), Groq/OpenRouter failsafe tier, Langfuse telemetry
 - **Discipline**: `tsc --noEmit` under `strict`, `noImplicitAny`, `noUnusedLocals`,
@@ -89,7 +89,7 @@ carried forward in Section 9 below. Recover them from git history if the detail 
 server.ts                    Express app + static Vite serve (380 lines) · socketGuard.ts — extracted socket-error handling & SSE disconnect cleanup used by server.ts and server/routes/api.ts (105 lines)
 server/db.ts                 SQLite layer: schema v30, migrations 1-30, 40+ readers/writers (5,953)
 server/routes/api.ts         42 REST routes + multi-preset CSV export + binary outcome / cluster feedback (2,879)
-server/services/             llm.ts (3,789, OmniRoute primary provider, Gemini 3.8 Flash High, Byesu
+server/services/             llm.ts (3,789, OmniRoute primary provider, Gemini 4 Hydrogen, Byesu
                              secondary fallback, providerRateLimitBackoffUntil 429 reset tracking, dynamic timeouts, completion cache, queue-wait telemetry) ·
                              brightdata.ts (3,526, incl. `brightDataGetPersonProfilesBatch`) · keyRotator.ts (389) · sessionStreamHub.ts (220, SSE) ·
                              linkedinEvidence.ts (304, owns canonicalLinkedInIdentity) · privateHosts.ts (162, SSRF) ·
@@ -216,7 +216,7 @@ Order is defined by `StageName` in `server/leadSearch/pipelineTypes.ts`:
 Cross-cutting invariants:
 
 - **Primary Provider Architecture** (`llm.ts`, ADR-0016/0019): the Tier 1 primary is configured from
-  `OPENAI_BASE`/`OPENAI_MODEL` (the shipped configuration is OmniRoute proxying `gemini-3.8-flash-high`)
+  `OPENAI_BASE`/`OPENAI_MODEL` (the shipped configuration is OmniRoute proxying `gemini-4-hydrogen-sonar`)
   with up to `OPENAI_CONCURRENT_SLOTS` slots (runtime 8, unconstrained 65k output tokens). Byesu
   (`gpt-6.1-sol`, `BYESU_CONCURRENT_SLOTS=8`) is the Tier 2 secondary fallback; Groq (950 output token
   cap) and OpenRouter/Mistral form the resilient failsafe tier, invoked only when both primary and
@@ -752,7 +752,7 @@ Remediates all 17 verified engine drags and test assertion mismatches from disco
 Remediated all legacy Cloudflare-era bounds, token caps, thinking suppressions, and concurrency limits across the discovery engine:
 
 - **OmniRoute Primary & Byesu Secondary**:
-  - Configured OmniRoute (`http://localhost:20128/v1`, `OPENAI_MODEL="gemini-3.8-flash-high"`) as the Tier 1 primary LLM provider with 8 concurrent slots (`OPENAI_CONCURRENT_SLOTS="8"`), matching Byesu parity.
+  - Configured OmniRoute (`http://localhost:20128/v1`, `OPENAI_MODEL="gemini-4-hydrogen-sonar"`) as the Tier 1 primary LLM provider with 8 concurrent slots (`OPENAI_CONCURRENT_SLOTS="8"`), matching Byesu parity.
   - Preserved Byesu (`https://byesu.com/v1`, `BYESU_MODEL="gpt-6.1-sol"`, `BYESU_CONCURRENT_SLOTS="8"`) as the Tier 2 secondary fallback provider.
   - Retained Groq (`GROQ_MAX_OUTPUT_TOKENS="4096"`) and OpenRouter/Mistral as resilient Tier 3 disaster recovery failsafes.
 - **Thinking Unsuppression & Calibrated Reasoning Effort**:
@@ -771,7 +771,7 @@ Remediated all legacy Cloudflare-era bounds, token caps, thinking suppressions, 
 Remediated latency thrashing under high reasoning effort, intent phrase contamination in firmographic entities, enterprise candidate withholding, cascading 429 retries, and domain handle false-flags:
 
 - **1-Candidate Micro-Splits for Finalist Judging**:
-  - Configured `FINALIST_JUDGE_MICRO_BATCH_SIZE=1` as the default in `judgeStage.ts`, isolating Gemini 3.8 Flash High chain-of-thought deliberation to single candidates.
+  - Configured `FINALIST_JUDGE_MICRO_BATCH_SIZE=1` as the default in `judgeStage.ts`, isolating Gemini 4 Hydrogen chain-of-thought deliberation to single candidates.
   - Scaled evaluations across 8 parallel slots (`FINALIST_JUDGE_CONCURRENCY=8`) to achieve steady 30-45s per-candidate throughput and instant rolling-pool early-stop halts.
   - Scaled dynamic judge timeouts to 120s base for 1 candidate, scaling proportionally if micro-batch size is explicitly increased.
 - **Clausal Intent Tail Isolation & Soft Intent Routing**:
@@ -951,7 +951,7 @@ means rewriting three test files, but the flags no longer control anything.
 Forensic remediation of all 5 LLM errors observed in session `7885bcac` (1 compiler truncation + 4 judge timeouts) while preserving 100% of prospect profile nuance:
 
 - **Contract Compiler Headroom Expansion**:
-  - In `discoveryEngine.ts`, raised `contractMaxTokens` floor from 2,500 to 4,096 tokens ($0.75\times$ prompt scale) to accommodate Gemini 3.8 Flash High reasoning deliberation alongside complete schema JSON. Prevents `finish_reason: length` truncations and un-cached fallback degradation.
+  - In `discoveryEngine.ts`, raised `contractMaxTokens` floor from 2,500 to 4,096 tokens ($0.75\times$ prompt scale) to accommodate Gemini 4 Hydrogen reasoning deliberation alongside complete schema JSON. Prevents `finish_reason: length` truncations and un-cached fallback degradation.
 - **Dynamic Single-Candidate Timeout Scaling**:
   - In `judgeStage.ts`, dynamically scales single-candidate timeouts to 150s base for standard profiles and 180s for dense Tier 3 profiles (>2,000 estimated input tokens), matching the 130–145s reasoning runway required for multi-predicate verification.
 - **Dual-Layer Timeout Decoupling**:
@@ -971,7 +971,7 @@ Forensic remediation of all 5 LLM errors observed in session `7885bcac` (1 compi
 Forensic remediation of judge timeouts observed in session `ae1f471d`:
 
 - **Single-Candidate Timeout Headroom (210s)**:
-  - In `server/services/llm.ts`, elevated `computeByesuDynamicTimeoutMs` non-Cloudflare single-candidate ceiling to 210s (`210_000` ms), giving deep chain-of-thought evaluations on `gemini-3.8-flash-high` a 35-45s safety margin beyond typical 160-175s deliberation times.
+  - In `server/services/llm.ts`, elevated `computeByesuDynamicTimeoutMs` non-Cloudflare single-candidate ceiling to 210s (`210_000` ms), giving deep chain-of-thought evaluations on `gemini-4-hydrogen-sonar` a 35-45s safety margin beyond typical 160-175s deliberation times.
   - In `judgeStage.ts`, dynamically scales single-candidate floors to 180s standard and 210s dense (>2,000 estimated input tokens).
 - **Cross-Provider Judge Retry Escalation**:
   - In `server/leadSearch/plannerRouting.ts`, added `resolveJudgeRetryProviderOrder()` returning `["byesu", "primary", "openrouter", "groq"]` with `LEAD_JUDGE_RETRY_PROVIDER_ORDER` override.
@@ -1126,7 +1126,7 @@ Comprehensive migration of LLM execution telemetry to the Langfuse v4 native Ope
 
 ### 9.40 Model-Aware Cost & Token Accounting, Schema v30 (2026-11-18; active model pricing added 2026-11-25)
 
-- **Model-aware cost rates (`telemetry.ts`)**: `estimateLLMCostUsd` accepts the resolved model and consults `DEFAULT_MODEL_COST_PER_1M` (updated 2026-11-25 with active entries for `gemini-3.8-flash-high` at `$0` local OmniRoute, `devstral-2512`, and `qwen/qwen3.8-27b`) before the legacy `DEFAULT_PROVIDER_COST_PER_1M` table (env overrides `LLM_OBSERVABILITY_INPUT_COST_PER_1M`/`LLM_OBSERVABILITY_OUTPUT_COST_PER_1M` still win), so Gemini, GPT and Groq models are priced at their own rates; `summarizeLLM` forwards the model.
+- **Model-aware cost rates (`telemetry.ts`)**: `estimateLLMCostUsd` accepts the resolved model and consults `DEFAULT_MODEL_COST_PER_1M` (with active entries for `gemini-4-hydrogen-sonar` at `$0` local OmniRoute, `devstral-2512`, and `qwen/qwen3.8-27b`, plus legacy replay entries) before the legacy `DEFAULT_PROVIDER_COST_PER_1M` table (env overrides `LLM_OBSERVABILITY_INPUT_COST_PER_1M`/`LLM_OBSERVABILITY_OUTPUT_COST_PER_1M` still win), so Gemini, GPT and Groq models are priced at their own rates; `summarizeLLM` forwards the model.
 - **Reasoning/cached token propagation (`llm.ts`, `telemetry.ts`)**: `LLMUsage` and `LLMProviderAttempt.tokens` carry optional `reasoningTokens`/`cachedTokens` extracted from stream and non-stream usage details; `MiningTelemetryRecorder` aggregates them into `llm_stage_logs`.
 - **Search-credit rollup (`telemetry.ts`)**: `CostSummary` adds `searchCredits` (Tavily/Bright Data call counts) and `searchCostUsd`; `estimatedUsd` and `costPerAcceptedLead` now include search spend. `LlmStageLogEntry` gains the matching cost/token fields.
 - **Schema v30 (`server/db.ts`)**: `LATEST_SCHEMA_VERSION = 30`; migration 30 adds `cost_usd`, `reasoning_tokens`, `cached_tokens`, and `prompt_version` to `llm_stage_logs`, and `queue_wait_ms` is promoted into the baseline DDL.
@@ -1157,7 +1157,7 @@ Comprehensive migration of LLM execution telemetry to the Langfuse v4 native Ope
 - **Dead Atria wiring cleanup (`server/services/llm.ts`)**: Removed `"atria"` from `LLMProvider["id"]` and dropped the unused `_isAtria` parameter from `fetchWithRetry` and its `sendChatCompletion` call site, while retaining the deprecated Atria stub functions and `getProviderConcurrencyLimit("atria") === 0` compatibility return pinned by `byesuProvider.test.ts` and `compactJudgeGrounding.test.ts`.
 - **Dead config removal & `.env.example` sync (`.env`, `.env.example`)**: Removed unused `BRIGHTDATA_POLLING_TIMEOUT` and retired `TOKEN_HARBOR_*` keys from `.env`; documented `BRIGHTDATA_MIN_PROFILE_TIMEOUT_MS`, `LLM_STALL_TIMEOUT_MS`, `LLM_STALL_INACTIVITY_MS`, `LLM_READ_TIMEOUT_MS`, `LLM_STREAMING`, and `PLANNER_PRIMARY_TIMEOUT_MS` in `.env.example`.
 - **Defensive `JSON.parse` hardening (`server/db.ts`, `src/components/OutreachStudio.tsx`)**: Added `try/catch` guards around `canonicalRow.payload` parsing in `upsertLeadInExistingTransaction` and `localStorage` draft parsing in `readLocalDrafts()`.
-- **Telemetry rates & UI dedup (`server/leadSearch/telemetry.ts`, `src/components/ScrapeWorkspace.tsx`)**: Added active primary/failsafe model entries (`gemini-3.8-flash-high`, `devstral-2512`, `qwen/qwen3.8-27b`) to `DEFAULT_MODEL_COST_PER_1M`, and extracted `clampAndUpdate` in `ScrapeWorkspace.tsx` to share blur integer clamp logic.
+- **Telemetry rates & UI dedup (`server/leadSearch/telemetry.ts`, `src/components/ScrapeWorkspace.tsx`)**: Added active primary/failsafe model entries (`gemini-4-hydrogen-sonar`, `devstral-2512`, `qwen/qwen3.8-27b`) to `DEFAULT_MODEL_COST_PER_1M`, and extracted `clampAndUpdate` in `ScrapeWorkspace.tsx` to share blur integer clamp logic.
 - **Doc sync (`docs/CODEBASE_INDEX.md`, `README.md`, `CONTEXT.md`)**: Reworded stale references to deleted test suites (`llmBoundedConcurrency.test.ts`, `rollingPool.test.ts`) as historical prose and refreshed active test/LOC metrics.
 
 ### 9.43 Agent Brain Generalization, Streaming & Grounded-Write Alignment (2026-11-26)

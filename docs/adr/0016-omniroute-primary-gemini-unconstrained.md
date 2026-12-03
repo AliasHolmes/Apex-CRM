@@ -1,4 +1,4 @@
-# 16. OmniRoute Primary Architecture with Gemini 3.8 Flash High & Unconstrained Reasoning
+# 16. OmniRoute Primary Architecture with Gemini 4 Hydrogen & Unconstrained Reasoning
 
 Date: 2026-10-24
 
@@ -8,7 +8,7 @@ Accepted (supersedes ADR-0014 as primary provider; amended by ADR-0017 for 1-can
 
 ## Scope
 
-This ADR covers the architectural transition to local OmniRoute (`gemini-3.8-flash-high`) as the Tier 1 primary LLM provider, relegating Byesu (`gpt-6.1-sol`) to secondary fallback, and dismantling legacy Cloudflare-era token, prompt, and concurrency constraints across the discovery engine:
+This ADR covers the architectural transition to local OmniRoute (`gemini-4-hydrogen-sonar`) as the Tier 1 primary LLM provider, relegating Byesu (`gpt-6.1-sol`) to secondary fallback, and dismantling legacy Cloudflare-era token, prompt, and concurrency constraints across the discovery engine:
 - Primary and secondary provider routing in [`server/services/llm.ts`](../../server/services/llm.ts)
 - Prompt instruction unsuppression (permitting native `<think>` deliberation in JSON mode) in [`server/services/llm.ts`](../../server/services/llm.ts)
 - Global reasoning effort calibration (`TASK_REASONING_EFFORT` set to `"high"`) in [`server/services/llm.ts`](../../server/services/llm.ts), [`server/leadSearch/stages/planStage.ts`](../../server/leadSearch/stages/planStage.ts), and [`server/leadSearch/stages/extractStage.ts`](../../server/leadSearch/stages/extractStage.ts)
@@ -34,7 +34,7 @@ Apex CRM was previously configured around Byesu (`https://byesu.com/v1`) operati
 6. Non-Byesu endpoints defaulted to 2 slots and judge concurrency was serialized to 1 worker.
 7. Hard timeouts (35s for planner, 8s for health checks) caused timeouts during deep chain-of-thought deliberation.
 
-With local OmniRoute (`http://localhost:20128/v1`) serving `gemini-3.8-flash-high` with native reasoning and a 1M token context, these legacy constraints caused false parse errors, low prospect yield, and severe throughput bottlenecks.
+With local OmniRoute (`http://localhost:20128/v1`) serving `gemini-4-hydrogen-sonar` with native reasoning and a 1M token context, these legacy constraints caused false parse errors, low prospect yield, and severe throughput bottlenecks.
 
 ---
 
@@ -43,7 +43,7 @@ With local OmniRoute (`http://localhost:20128/v1`) serving `gemini-3.8-flash-hig
 ### 1. OmniRoute Primary Provider Chain & Tier Topology
 
 The direct provider candidate chain in [`server/services/llm.ts`](../../server/services/llm.ts) establishes:
-- **Tier 1 (Primary)**: OmniRoute (`OPENAI_PROVIDER_NAME="OmniRoute"`, `OPENAI_BASE="http://localhost:20128/v1"`, `OPENAI_MODEL="gemini-3.8-flash-high"`, `OPENAI_CONCURRENT_SLOTS=8`).
+- **Tier 1 (Primary)**: OmniRoute (`OPENAI_PROVIDER_NAME="OmniRoute"`, `OPENAI_BASE="http://localhost:20128/v1"`, `OPENAI_MODEL="gemini-4-hydrogen-sonar"`, `OPENAI_CONCURRENT_SLOTS=8`).
 - **Tier 2 (Secondary Fallback)**: Byesu (`gpt-6.1-sol`, `BYESU_CONCURRENT_SLOTS=8`), activated if primary fails.
 - **Tier 3 (Failsafe Pair)**: Groq (`qwen/qwen3.8-27b`, output limit 4,096 tokens) and OpenRouter/Mistral (`devstral-2512`), engaged only during catastrophic failure or when both primaries are marked OUT.
 
@@ -78,6 +78,6 @@ The direct provider candidate chain in [`server/services/llm.ts`](../../server/s
 
 ## Consequences
 
-- High-depth Gemini 3.8 Flash High chain-of-thought deliberation is fully preserved across structured JSON output tasks without token starvation or truncation.
+- High-depth Gemini 4 Hydrogen chain-of-thought deliberation is fully preserved across structured JSON output tasks without token starvation or truncation.
 - Search rounds complete with higher candidate yield, richer evidence grounding, and lower latency through 6-slot parallel execution.
 - Byesu remains available as a seamless secondary fallback without data leakage to external models.

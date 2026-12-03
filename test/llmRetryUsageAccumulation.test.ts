@@ -55,6 +55,10 @@ describe('Work Package B + C4: LLM Hygiene, Cost Visibility & Fallback Invariant
     const openaiCost = estimateLLMCostUsd(1_000_000, 1_000_000, 'openai');
     assert.equal(openaiCost, 12.5);
 
+    // Local OmniRoute gemini-4-hydrogen-sonar rate: $0.00
+    const hydrogenCost = estimateLLMCostUsd(1_000_000, 1_000_000, 'OmniRoute', 'gemini-4-hydrogen-sonar');
+    assert.equal(hydrogenCost, 0);
+
     // Env override takes precedence
     process.env.LLM_OBSERVABILITY_INPUT_COST_PER_1M = '5.00';
     process.env.LLM_OBSERVABILITY_OUTPUT_COST_PER_1M = '20.00';

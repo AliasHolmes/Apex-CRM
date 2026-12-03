@@ -22,7 +22,7 @@ This ADR covers architectural timeout calibration and cross-provider retry escal
 Forensic telemetry analysis of post-update session `ae1f471d` (**20/20 verified leads delivered** across 7 rounds over 51m 18s) demonstrated 100% target fulfillment and validated all ADR-0018 fixes (zero contract truncations across 6,329 tokens, zero extraction failures across 48 calls, and successful multi-anchor nuance preservation).
 
 However, forensic inspection of the 5 LLM errors recorded in the session revealed two residual architectural bottlenecks:
-1. **Gemini 3.8 Flash High Deliberation Latency Under Dense Dossiers**:
+1. **Gemini 4 Hydrogen Deliberation Latency Under Dense Dossiers**:
    Single-candidate finalist judging under `TASK_REASONING_EFFORT='high'` produces 4,000 to 11,000 tokens of internal reasoning traces and structured JSON. On complex dossiers (e.g., Paul Beard taking 166.5s, Ben Carden taking 172.4s), normal processing time is 150–175s. Setting the single-candidate HTTP timeout ceiling at 180s left virtually zero margin for network or upstream inference jitter, causing requests to be severed at 180.0s.
 2. **Homogeneous Provider Retries on Timeout**:
    When an initial judge evaluation timed out on OmniRoute (`primary`), the retry was dispatched back to the exact same provider (`primary`). If OmniRoute was suffering from a stalled socket or upstream pod lag, the retry also timed out at 180s (as occurred with candidate Josh Kalms). Byesu (`gpt-6.1-sol`), a high-capability frontier model, was never invoked for the retry because `tierProviderOrder` was omitted from judge calls, preventing cross-provider escalation.
@@ -55,4 +55,4 @@ However, forensic inspection of the 5 LLM errors recorded in the session reveale
 
 - Dense candidate profile evaluations now have a comfortable 35–45s safety buffer beyond normal 160–175s reasoning times, eliminating premature 180s cutoffs.
 - If OmniRoute encounters an upstream stall, the retry immediately shifts to Byesu (`gpt-6.1-sol`), rescuing candidates without delay or unnecessary downgrades to `unverified`.
-- Zero impact on standard calls: default extraction, attribution, and initial judging remain on the primary provider (`gemini-3.8-flash-high`).
+- Zero impact on standard calls: default extraction, attribution, and initial judging remain on the primary provider (`gemini-4-hydrogen-sonar`).

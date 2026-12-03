@@ -676,6 +676,35 @@ describe('LLM gateway and provider fallback', () => {
     delete process.env.OPENAI_PROVIDER_NAME;
     delete process.env.OPENAI_MODEL;
   });
+
+  it('throws LLMProviderError on inline SSE error chunks instead of returning empty text', async () => {
+    process.env.OPENAI_BASE = 'http://localhost:20128/v1';
+    process.env.OPENAI_API_KEY = 'test-omniroute-key';
+    process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
+    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
+    process.env.LLM_MAX_RETRIES = '0';
+
+    const llm = await importLLM('sse-inline-error');
+    assert.equal(llm.isReasoningProvider({ id: 'primary', model: 'gemini-4-hydrogen-sonar' }), true);
+
+    const sseBody = [
+      'data: {"id":"chatcmpl-keepalive","object":"chat.completion.chunk","created":0,"model":"keepalive","choices":[]}',
+      '',
+      'data: {"error":{"message":"[404]: Antigravity upstream error (404): Requested entity was not found.","type":"invalid_request_error","code":"model_not_found"}}',
+      '',
+    ].join('\n');
+
+    globalThis.fetch = async () =>
+      new Response(sseBody, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+      });
+
+    await assert.rejects(
+      () => llm.openAIText('test prompt'),
+      /chat completion error 404: \[404\]: Antigravity upstream error \(404\): Requested entity was not found\./,
+    );
+  });
 });
 
 

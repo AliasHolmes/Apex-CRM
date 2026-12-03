@@ -177,6 +177,7 @@ export function isExhaustedQuotaError(
 
 const DEFAULT_PRIMARY_BASE = "https://byesu.com/v1";
 export const DEFAULT_PRIMARY_MODEL = "gpt-6.1-sol";
+export const DEFAULT_OMNIROUTE_MODEL = "gemini-4-hydrogen-sonar";
 const DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 const DEFAULT_GROQ_BASE = "https://api.groq.com/openai/v1";
@@ -216,8 +217,8 @@ export function isAtriaPrimary(): boolean {
 
 /**
  * Strips the failing 'antigravity/' routing prefix to ensure direct provider routing.
- * OmniRoute and Gemini handlers route directly with 'gemini-3.8-flash-high'.
- * Also safely aliases Google's internal 'gemini-3.8-flash-n' response tag to the routable 'gemini-3.8-flash-high'.
+ * Also maps deprecated Gemini 3.8 Flash identifiers ('gemini-3.8-flash-high' and
+ * 'gemini-3.8-flash-n') to the active OmniRoute model 'gemini-4-hydrogen-sonar'.
  */
 export function sanitizeModelName(model: string): string {
   if (!model) return model;
@@ -225,20 +226,30 @@ export function sanitizeModelName(model: string): string {
   if (trimmed.startsWith("antigravity/")) {
     return sanitizeModelName(trimmed.slice("antigravity/".length));
   }
-  if (trimmed === "gemini-3.8-flash-n") {
-    return "gemini-3.8-flash-high";
+  if (trimmed === "gemini-3.8-flash-n" || trimmed === "gemini-3.8-flash-high") {
+    return DEFAULT_OMNIROUTE_MODEL;
   }
   return trimmed;
+}
+
+function isLocalOmniRouteBase(baseUrl?: string): boolean {
+  return /omniroute|localhost|127\.0\.0\.1|20128/i.test(baseUrl || "");
+}
+
+function getDefaultPrimaryModelForBase(baseUrl?: string): string {
+  return isLocalOmniRouteBase(baseUrl) ? DEFAULT_OMNIROUTE_MODEL : DEFAULT_PRIMARY_MODEL;
 }
 
 function getDirectLLMProviderCandidates(): LLMProvider[] {
   const direct: LLMProvider[] = [];
 
   // Tier 1: Primary Default Provider (OmniRoute or Byesu if OPENAI_BASE is unset)
-  const isPrimaryLocalOmni = /omniroute|localhost|127\.0\.0\.1|20128/i.test(process.env.OPENAI_BASE || "");
+  const isPrimaryLocalOmni = isLocalOmniRouteBase(process.env.OPENAI_BASE);
   const primaryName = process.env.OPENAI_PROVIDER_NAME || (isPrimaryLocalOmni ? "OmniRoute" : "Byesu");
   const primaryBase = cleanBaseUrl(process.env.OPENAI_BASE || DEFAULT_PRIMARY_BASE);
-  const primaryModel = sanitizeModelName(process.env.OPENAI_MODEL || DEFAULT_PRIMARY_MODEL);
+  const primaryModel = sanitizeModelName(
+    process.env.OPENAI_MODEL || getDefaultPrimaryModelForBase(process.env.OPENAI_BASE),
+  );
   const primaryKey = process.env.OPENAI_API_KEY || (process.env.OPENAI_BASE ? "" : process.env.BYESU_API_KEY || "");
 
   direct.push({
@@ -298,7 +309,7 @@ function getConfiguredLLMProviders(): LLMProvider[] {
 
 const getGroqMaxOutputTokens = () =>
   Number(process.env.GROQ_MAX_OUTPUT_TOKENS || 950);
-const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemini.*high|gemini.*thinking)\b/i;
+const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemini.*high|gemini.*thinking|gemini-4-hydrogen(?:-[a-z0-9-]+)?)\b/i;
 
 const TASK_REASONING_EFFORT: Record<string, "low" | "medium" | "high"> = {
   judge: "high",
@@ -402,7 +413,11 @@ export function getAPIKey(): string {
 
 export function getPrimaryLLMModel(): string {
   const providers = getConfiguredLLMProviders();
-  return sanitizeModelName(providers[0]?.model || process.env.OPENAI_MODEL || DEFAULT_PRIMARY_MODEL);
+  return sanitizeModelName(
+    providers[0]?.model ||
+      process.env.OPENAI_MODEL ||
+      getDefaultPrimaryModelForBase(process.env.OPENAI_BASE),
+  );
 }
 
 export function getPrimaryLLMProvider(): string {
@@ -2175,7 +2190,17 @@ async function sendChatCompletionCore(
       }, inactivityTimeoutMs);
     };
 
+    type StreamErrorInfo = {
+      status: number;
+      message: string;
+      code?: string | number;
+      resetSeconds?: number;
+    };
     let streamDone = false;
+    let streamError: StreamErrorInfo | null = null;
+    const setStreamError = (info: StreamErrorInfo) => {
+      streamError = info;
+    };
     const processStreamLine = (line: string) => {
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -2194,6 +2219,30 @@ async function sendChatCompletionCore(
         }
         try {
           const parsed = JSON.parse(dataStr);
+          if (parsed && typeof parsed === "object" && parsed.error) {
+            const errObj = typeof parsed.error === "object" ? parsed.error : { message: String(parsed.error) };
+            const errMsg =
+              typeof errObj.message === "string" && errObj.message.trim()
+                ? errObj.message.trim()
+                : JSON.stringify(errObj);
+            const statusMatch = errMsg.match(/^\[(\d{3})\]/);
+            const upstreamCode = Number(parsed?.upstream_details?.upstream_details?.error?.code);
+            const explicitStatus = Number(errObj.status ?? (statusMatch ? statusMatch[1] : upstreamCode));
+            const status =
+              Number.isFinite(explicitStatus) && explicitStatus >= 400 && explicitStatus <= 599
+                ? explicitStatus
+                : 502;
+            const resetRaw = errObj.reset_seconds ?? parsed.reset_seconds;
+            const resetSeconds = resetRaw !== undefined ? Number(resetRaw) : undefined;
+            setStreamError({
+              status,
+              message: errMsg,
+              code: errObj.code,
+              resetSeconds: Number.isFinite(resetSeconds) ? resetSeconds : undefined,
+            });
+            streamDone = true;
+            return;
+          }
           if (typeof parsed.tokens_generated === "number" && parsed.tokens_generated > 0) {
             resetStreamInactivity();
             return;
@@ -2292,6 +2341,32 @@ async function sendChatCompletionCore(
         provider,
         `LLM request stalled after ${Math.round((Date.now() - callStartedAt) / 1000)}s: ${stallReasonMsg}`,
         Date.now() - callStartedAt,
+      );
+    }
+
+    const capturedStreamError = streamError as StreamErrorInfo | null;
+    if (capturedStreamError) {
+      const err = truncateProviderError(capturedStreamError.message);
+      void sendDirectLangfuseTrace({
+        sessionId: options?.metadata?.sessionId ? String(options.metadata.sessionId) : undefined,
+        stage: options?.metadata?.stage ? String(options.metadata.stage) : undefined,
+        round: typeof options?.metadata?.round === "number" ? options.metadata.round : undefined,
+        model: sanitizeModelName(provider.model),
+        provider: provider.name,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        latencyMs: Date.now() - callStartedAt,
+        status: "error",
+        errorMessage: err,
+        messages,
+      });
+      throw new LLMProviderError(
+        provider,
+        capturedStreamError.status,
+        `chat completion error ${capturedStreamError.status}: ${err}`,
+        capturedStreamError.code,
+        capturedStreamError.resetSeconds,
       );
     }
 

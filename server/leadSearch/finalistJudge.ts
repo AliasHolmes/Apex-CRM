@@ -1,5 +1,7 @@
 import { Type } from "../services/llm.js";
 import {
+  ALL_KNOWN_METROS,
+  AMBIGUOUS_METRO_NAMES,
   isAgencyContract,
   type ProspectContract,
   type ProspectRequirement,
@@ -1390,7 +1392,7 @@ export function checkStrictContradiction(
 
       // Check country contradiction via geo.ts across all target countries.
       const targetCountryCodes = new Set<string>();
-      for (const t of acceptable) {
+      for (const t of [...acceptable, ...((contract.identitySpec?.locations || []).map((l) => l.toLowerCase()))]) {
         const code = resolveCountryCode(t);
         if (code) targetCountryCodes.add(code);
       }
@@ -1414,13 +1416,45 @@ export function checkStrictContradiction(
         }
       }
 
-      const isContradiction = targetCountryCodes.size > 0 && candidateCountryCode && !targetCountryCodes.has(candidateCountryCode);
+      const isCountryContradiction = targetCountryCodes.size > 0 && candidateCountryCode && !targetCountryCodes.has(candidateCountryCode);
 
-      if (isContradiction && !hasAnyAcceptable && !hasRemoteTag) {
+      if (isCountryContradiction && !hasAnyAcceptable && !hasRemoteTag) {
         return {
           reason: `Location '${rawLoc}' explicitly contradicts target '${locReq.acceptableTerms.join(", ")}'`,
           requirementId: locReq.id,
         };
+      }
+
+      // When the contract locks specific sub-national metro(s) (e.g. "New York"),
+      // reject candidates explicitly located in a different unambiguous metro.
+      const specificPlaces = acceptable.filter((t) => !resolveCountryCode(t));
+      const targetMetros = ALL_KNOWN_METROS.filter((m) => {
+        const ml = m.toLowerCase();
+        if (AMBIGUOUS_METRO_NAMES.has(ml)) return false;
+        const esc = ml.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+        const re = new RegExp(`\\b${esc}\\b`, "i");
+        return specificPlaces.some((t) => re.test(t) || (ml === "new york" && /\bnyc\b/i.test(t)));
+      });
+      if (targetMetros.length > 0 && !hasRemoteTag) {
+        const hasTargetSpecific = specificPlaces.some((term) => {
+          const esc = term.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+          return new RegExp(`\\b${esc}\\b`, "i").test(rawLoc);
+        });
+        if (!hasTargetSpecific) {
+          const conflictingMetro = ALL_KNOWN_METROS.find((m) => {
+            const ml = m.toLowerCase();
+            if (AMBIGUOUS_METRO_NAMES.has(ml)) return false;
+            if (targetMetros.some((tm) => tm.toLowerCase() === ml)) return false;
+            const esc = ml.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
+            return new RegExp(`\\b${esc}\\b`, "i").test(rawLoc);
+          });
+          if (conflictingMetro) {
+            return {
+              reason: `Location '${rawLoc}' ('${conflictingMetro}') explicitly contradicts target '${specificPlaces.join(", ")}'`,
+              requirementId: locReq.id,
+            };
+          }
+        }
       }
     }
   }

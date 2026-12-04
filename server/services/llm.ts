@@ -313,8 +313,8 @@ const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemin
 
 const TASK_REASONING_EFFORT: Record<string, "low" | "medium" | "high"> = {
   judge: "high",
-  contract: "high",
-  strategist: "high",
+  contract: "medium",
+  strategist: "low",
   extraction: "low",
   company_attribution: "low",
   intent_signals: "low",

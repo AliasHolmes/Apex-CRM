@@ -69,7 +69,21 @@ export function resolveGeo(brief: unknown): GeoResolution {
       }
     }
     const canonical = COUNTRY_CANONICAL_MAP[key];
-    const metros = COUNTRY_TO_METROS[key] || COUNTRY_TO_METROS[canonical.toLowerCase()] || [];
+    const countryMetros = COUNTRY_TO_METROS[key] || COUNTRY_TO_METROS[canonical.toLowerCase()] || [];
+    // If the brief already names specific city/metro hub(s) inside this country
+    // (e.g. "from the USA, New York"), preserve only those named metros so
+    // downstream planners treat it as a locked metro search instead of drifting nationwide.
+    const explicitMetros = countryMetros.filter((metro) => {
+      if (AMBIGUOUS_METRO_NAMES.has(metro.toLowerCase())) {
+        const metroEsc = metro.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+        return new RegExp(`\\b${metroEsc}\\b`, 'i').test(text);
+      }
+      const metroEsc = metro.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+      if (new RegExp(`\\b${metroEsc}\\b`, 'i').test(text)) return true;
+      if (metro.toLowerCase() === 'new york' && /\bnyc\b/i.test(text)) return true;
+      return false;
+    });
+    const metros = explicitMetros.length > 0 ? explicitMetros : countryMetros;
     return { geo: canonical.toLowerCase().replace(/\s+/g, '_'), countryAnchor: canonical, metros: [...metros], invented: false };
   }
   // Explicit region words without country mapping

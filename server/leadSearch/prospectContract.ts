@@ -515,64 +515,72 @@ export const expandAcceptableTerms = (
     });
 
   if (scope === 'person_location') {
-    if (hasTerm(terms, ['usa', 'united states', 'us', 'america'])) {
-      expanded.push('USA', 'United States', 'US', 'U.S.', 'America');
-      expanded.push('Austin', 'San Francisco', 'New York', 'Seattle', 'Chicago', 'Boston', 'Denver', 'Los Angeles', 'Miami');
-    }
-    if (hasTerm(terms, ['uk', 'united kingdom', 'britain', 'england'])) {
-      expanded.push('UK', 'United Kingdom', 'Britain', 'England');
-      expanded.push('London', 'Manchester', 'Bristol', 'Edinburgh', 'Birmingham');
-    }
-    if (hasTerm(terms, ['canada', 'canadian'])) {
-      expanded.push('Canada', 'Canadian');
-      expanded.push('Toronto', 'Vancouver', 'Montreal', 'Ottawa', 'Calgary');
-    }
-    if (hasTerm(terms, ['australia', 'australian', 'au'])) {
-      expanded.push('Australia', 'Australian');
-      expanded.push('Sydney', 'Melbourne', 'Brisbane', 'Perth');
-    }
-    if (hasTerm(terms, ['new zealand', 'newzealand', 'nz'])) {
-      expanded.push('New Zealand', 'NZ');
-      expanded.push('Auckland', 'Wellington', 'Christchurch');
-    }
-    if (hasTerm(terms, ['germany', 'german', 'de'])) {
-      expanded.push('Germany', 'German');
-      expanded.push('Berlin', 'Munich', 'Frankfurt', 'Hamburg', 'Cologne', 'Stuttgart');
-    }
-    if (hasTerm(terms, ['france', 'french', 'fr'])) {
-      expanded.push('France', 'French');
-      expanded.push('Paris', 'Lyon', 'Marseille', 'Toulouse', 'Bordeaux');
-    }
-    if (hasTerm(terms, ['netherlands', 'dutch', 'nl'])) {
-      expanded.push('Netherlands', 'Dutch');
-      expanded.push('Amsterdam', 'Rotterdam', 'Utrecht', 'Eindhoven');
-    }
-    if (hasTerm(terms, ['ireland', 'irish', 'ie'])) {
-      expanded.push('Ireland', 'Irish');
-      expanded.push('Dublin', 'Cork', 'Galway');
-    }
-    if (hasTerm(terms, ['spain', 'spanish', 'es'])) {
-      expanded.push('Spain', 'Spanish');
-      expanded.push('Madrid', 'Barcelona', 'Valencia', 'Seville');
-    }
-    if (hasTerm(terms, ['italy', 'italian', 'it'])) {
-      expanded.push('Italy', 'Italian');
-      expanded.push('Milan', 'Rome', 'Turin', 'Bologna');
-    }
-    if (hasTerm(terms, ['switzerland', 'swiss', 'ch'])) {
-      expanded.push('Switzerland', 'Swiss');
-      expanded.push('Zurich', 'Geneva', 'Basel', 'Lausanne');
-    }
-    if (hasTerm(terms, ['sweden', 'swedish', 'se'])) {
-      expanded.push('Sweden', 'Swedish');
-      expanded.push('Stockholm', 'Gothenburg', 'Malmo');
-    }
-    if (hasTerm(terms, ['singapore', 'sg'])) {
-      expanded.push('Singapore');
-    }
-    if (hasTerm(terms, ['japan', 'japanese', 'jp'])) {
-      expanded.push('Japan', 'Japanese');
-      expanded.push('Tokyo', 'Osaka', 'Yokohama');
+    const hasExplicitSubnationalPlace = terms.some((t) => {
+      const cleanT = String(t || '').trim();
+      if (!cleanT) return false;
+      if (resolveCountryCode(cleanT)) return false;
+      return KNOWN_METRO_RE.test(cleanT) || US_STATE_RE.test(cleanT) || /\bnyc\b/i.test(cleanT);
+    });
+    if (!hasExplicitSubnationalPlace) {
+      if (hasTerm(terms, ['usa', 'united states', 'us', 'america'])) {
+        expanded.push('USA', 'United States', 'US', 'U.S.', 'America');
+        expanded.push('Austin', 'San Francisco', 'New York', 'Seattle', 'Chicago', 'Boston', 'Denver', 'Los Angeles', 'Miami');
+      }
+      if (hasTerm(terms, ['uk', 'united kingdom', 'britain', 'england'])) {
+        expanded.push('UK', 'United Kingdom', 'Britain', 'England');
+        expanded.push('London', 'Manchester', 'Bristol', 'Edinburgh', 'Birmingham');
+      }
+      if (hasTerm(terms, ['canada', 'canadian'])) {
+        expanded.push('Canada', 'Canadian');
+        expanded.push('Toronto', 'Vancouver', 'Montreal', 'Ottawa', 'Calgary');
+      }
+      if (hasTerm(terms, ['australia', 'australian', 'au'])) {
+        expanded.push('Australia', 'Australian');
+        expanded.push('Sydney', 'Melbourne', 'Brisbane', 'Perth');
+      }
+      if (hasTerm(terms, ['new zealand', 'newzealand', 'nz'])) {
+        expanded.push('New Zealand', 'NZ');
+        expanded.push('Auckland', 'Wellington', 'Christchurch');
+      }
+      if (hasTerm(terms, ['germany', 'german', 'de'])) {
+        expanded.push('Germany', 'German');
+        expanded.push('Berlin', 'Munich', 'Frankfurt', 'Hamburg', 'Cologne', 'Stuttgart');
+      }
+      if (hasTerm(terms, ['france', 'french', 'fr'])) {
+        expanded.push('France', 'French');
+        expanded.push('Paris', 'Lyon', 'Marseille', 'Toulouse', 'Bordeaux');
+      }
+      if (hasTerm(terms, ['netherlands', 'dutch', 'nl'])) {
+        expanded.push('Netherlands', 'Dutch');
+        expanded.push('Amsterdam', 'Rotterdam', 'Utrecht', 'Eindhoven');
+      }
+      if (hasTerm(terms, ['ireland', 'irish', 'ie'])) {
+        expanded.push('Ireland', 'Irish');
+        expanded.push('Dublin', 'Cork', 'Galway');
+      }
+      if (hasTerm(terms, ['spain', 'spanish', 'es'])) {
+        expanded.push('Spain', 'Spanish');
+        expanded.push('Madrid', 'Barcelona', 'Valencia', 'Seville');
+      }
+      if (hasTerm(terms, ['italy', 'italian', 'it'])) {
+        expanded.push('Italy', 'Italian');
+        expanded.push('Milan', 'Rome', 'Turin', 'Bologna');
+      }
+      if (hasTerm(terms, ['switzerland', 'swiss', 'ch'])) {
+        expanded.push('Switzerland', 'Swiss');
+        expanded.push('Zurich', 'Geneva', 'Basel', 'Lausanne');
+      }
+      if (hasTerm(terms, ['sweden', 'swedish', 'se'])) {
+        expanded.push('Sweden', 'Swedish');
+        expanded.push('Stockholm', 'Gothenburg', 'Malmo');
+      }
+      if (hasTerm(terms, ['singapore', 'sg'])) {
+        expanded.push('Singapore');
+      }
+      if (hasTerm(terms, ['japan', 'japanese', 'jp'])) {
+        expanded.push('Japan', 'Japanese');
+        expanded.push('Tokyo', 'Osaka', 'Yokohama');
+      }
     }
   }
 
@@ -616,22 +624,10 @@ export const expandAcceptableTerms = (
       terms.some(t => /\b(agenc(?:y|ies)|consultanc(?:y|ies)|studios?|integrators?)\b/i.test(t))
     );
     if (agencyTerms && terms.some(t => /\b(agenc|firm|consult|service|solution|advisory|studio|partner|integrat|business|provider)/i.test(t))) {
-      // Prioritize base nouns first so core entity types are never truncated by budget caps
-      expanded.push(
-        'agency',
-        'integrator',
-        'solutions provider',
-        'solutions firm',
-        'studio',
-        'services firm',
-        'agencies',
-        'firm',
-        'partner',
-        'consultancy',
-        'consulting firm',
-        'advisory firm'
-      );
       const isAI = terms.some(t => /\b(ai|artificial intelligence|machine learning|ml)\b/i.test(t));
+      const hasVerticalModifier = isAI || terms.some(t =>
+        /\b(?:marketing|digital|seo|sem|ppc|creative|design|branding|pr|public relations|recruiting|staffing|talent|real estate|property|outbound|lead generation|development|software|web|ecommerce|analytics|data|cloud|cybersecurity|automation)\s+(?:agenc|firm|consult|service|solution|advisory|studio|partner)/i.test(t),
+      );
       if (isAI) {
         expanded.push(
           'AI agency',
@@ -648,7 +644,40 @@ export const expandAcceptableTerms = (
           'AI consulting firm',
           'AI advisory firm',
           'artificial intelligence agency',
-          'AI-powered agency'
+          'AI-powered agency',
+          // Keep base agency nouns for query/judge recall; strict auto-pass
+          // matching in evidenceSelection filters out generic nouns when
+          // specialized AI terms are present.
+          'agency',
+          'integrator',
+          'solutions provider',
+          'solutions firm',
+          'studio',
+          'services firm',
+          'agencies',
+          'firm',
+          'partner',
+          'consultancy',
+          'consulting firm',
+          'advisory firm'
+        );
+      } else if (!hasVerticalModifier) {
+        // Generic agency briefs expand across generic client-services nouns.
+        // Specialized vertical briefs keep their niche modifier to prevent
+        // deterministic auto-pass on unrelated creative/PR/talent agencies.
+        expanded.push(
+          'agency',
+          'integrator',
+          'solutions provider',
+          'solutions firm',
+          'studio',
+          'services firm',
+          'agencies',
+          'firm',
+          'partner',
+          'consultancy',
+          'consulting firm',
+          'advisory firm'
         );
       }
     }

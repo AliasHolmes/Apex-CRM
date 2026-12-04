@@ -886,7 +886,6 @@ export default function ScrapeWorkspace() {
           discoveryMode,
           searchSpec: activeSpec(),
           savedSearchId: selectedSavedSearchId || undefined,
-          profileEnrichmentStage: 'on_demand'
         }),
       });
 

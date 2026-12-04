@@ -1,6 +1,7 @@
 import type { ProspectContract, ProspectRequirement } from './prospectContract.js';
 import { isFlagEnabled } from './featureFlags.js';
 import { aliasIncludes } from './aliasMap.js';
+import { resolveCountryCode } from './geo.js';
 import { SUBORDINATE_ROLE_REGEX } from './titleTriage.js';
 
 export type SelectedEvidence = {
@@ -124,12 +125,29 @@ export function hasStrictStructuredMatch(lead: Record<string, any>, requirement:
   // (triPartitionCandidatesByEvidence auto-qualifies without the judge), and a candidate
   // surfaced by a query containing "New York" has not thereby demonstrated that they are
   // in New York. Location stays a judge decision unless the profile states it.
+  // Also, when the contract names specific sub-national places (e.g. "New York"),
+  // never auto-pass solely on a co-listed parent country label like "USA".
+  // Similarly, when a specialized company niche exists (e.g. "AI agency"), never
+  // auto-pass solely on generic base nouns like "agency" or "studio".
+  let matchTerms = requirement.acceptableTerms;
+  if (requirement.scope === 'person_location' && matchTerms.length > 0) {
+    const specificPlaceTerms = matchTerms.filter((term) => !resolveCountryCode(term));
+    if (specificPlaceTerms.length > 0) {
+      matchTerms = specificPlaceTerms;
+    }
+  } else if ((requirement.scope === 'company_type' || requirement.scope === 'company_industry') && matchTerms.length > 0) {
+    const genericCompanyNounRe = /^(?:agenc(?:y|ies)|studios?|firms?|partners?|consultanc(?:y|ies)|compan(?:y|ies)|providers?|services?|integrators?|solutions?|consulting\s+firms?|advisory\s+firms?|solutions?\s+firms?|solutions?\s+providers?|services?\s+firms?|businesses?)$/i;
+    const specializedCompanyTerms = matchTerms.filter((term) => !genericCompanyNounRe.test(String(term || '').trim()));
+    if (specializedCompanyTerms.length > 0) {
+      matchTerms = specializedCompanyTerms;
+    }
+  }
   return structuredFieldsForRequirement(lead, requirement, { includeQueryFallback: false })
     .filter(value => value !== undefined && value !== null)
     .map(value => String(value))
     // "Executive Assistant to the CEO" names the role without holding it.
     .filter(text => requirement.scope !== 'person_role' || !SUBORDINATE_ROLE_REGEX.test(text))
-    .some(text => requirement.acceptableTerms.some(term => hasWholeTerm(text, term)));
+    .some(text => matchTerms.some(term => hasWholeTerm(text, term)));
 }
 
 const sourceEvidencePieces = (lead: Record<string, any>, evidenceText?: string) => unique([

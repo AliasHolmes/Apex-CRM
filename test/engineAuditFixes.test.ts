@@ -11,6 +11,9 @@ process.env.SEARCH_LOG_RETENTION_LIMIT = '10';
 const db = await import('../server/db.ts');
 const { checkStrictContradiction, isBigTechEmployerName } = await import('../server/leadSearch/finalistJudge.ts');
 const { resolveGeo } = await import('../server/leadSearch/queryUnderstanding.ts');
+const { buildDeterministicProspectContract } = await import('../server/leadSearch/prospectContract.ts');
+const { hasStrictStructuredMatch } = await import('../server/leadSearch/evidenceSelection.ts');
+const { PLANNER_PROVIDER_HARD_TIMEOUT_MS } = await import('../server/leadSearch/plannerRouting.ts');
 
 const checkpoint = (round: number) =>
   ({ round, stage: 'enrich', acceptedLeads: [], qualifiedLeads: [], updatedAt: new Date().toISOString() }) as any;
@@ -103,4 +106,111 @@ test('big-tech employer filter fails the employer, not agencies named after a pl
 test('pronouns that collide with country codes do not anchor geography', () => {
   assert.equal(resolveGeo('Find agency founders who can help us scale outbound').countryAnchor, null);
   assert.equal(resolveGeo('Agency founders based in US').countryAnchor !== null, true);
+});
+
+test('explicit country plus metro locks only the named metro instead of expanding nationwide', () => {
+  const locked = resolveGeo('AI agency founder from the USA, New York');
+  assert.equal(locked.countryAnchor, 'USA');
+  assert.deepEqual(locked.metros, ['New York']);
+
+  const broad = resolveGeo('AI agency founder in USA');
+  assert.equal(broad.countryAnchor, 'USA');
+  assert.equal(broad.metros.length > 1, true);
+});
+
+test('contract avoids nationwide metro fan-out and strict matching blocks bare agency dilution for AI agency briefs', () => {
+  const contract = buildDeterministicProspectContract('AI agency founder from the USA, New York');
+  const locReq = contract.requirements.find((req) => req.scope === 'person_location');
+  const companyReq = contract.requirements.find((req) => req.scope === 'company_type' || req.scope === 'company_industry');
+
+  assert.ok(locReq);
+  assert.equal(locReq.acceptableTerms.includes('New York'), true);
+  assert.equal(locReq.acceptableTerms.includes('Boston'), false);
+  assert.equal(locReq.acceptableTerms.includes('Los Angeles'), false);
+  assert.equal(locReq.acceptableTerms.includes('Austin'), false);
+
+  assert.ok(companyReq);
+  assert.equal(companyReq.acceptableTerms.some((term) => term.toLowerCase() === 'ai agency'), true);
+  assert.equal(
+    hasStrictStructuredMatch(
+      { fullName: 'X', currentTitle: 'Founder', currentCompany: 'Creative Branding Studio', location: 'New York, NY' },
+      companyReq,
+    ),
+    false,
+  );
+  assert.equal(
+    hasStrictStructuredMatch(
+      { fullName: 'X', currentTitle: 'Founder', currentCompany: 'Acme AI Studio', location: 'New York, NY' },
+      companyReq,
+    ),
+    true,
+  );
+});
+
+test('strict structured geo match and contradiction guard enforce locked New York metro', () => {
+  const contract = buildDeterministicProspectContract('AI agency founder from the USA, New York');
+  const locReq = contract.requirements.find((req) => req.scope === 'person_location');
+  assert.ok(locReq);
+
+  assert.equal(
+    hasStrictStructuredMatch({ fullName: 'X', location: 'Boston, Massachusetts, United States' }, locReq),
+    false,
+  );
+  assert.equal(
+    hasStrictStructuredMatch({ fullName: 'X', location: 'New York, New York, United States' }, locReq),
+    true,
+  );
+
+  assert.notEqual(
+    checkStrictContradiction(
+      {
+        fullName: 'X',
+        currentTitle: 'Founder',
+        currentCompany: 'Acme AI Studio',
+        location: 'Los Angeles, California, United States',
+      },
+      contract,
+    ),
+    null,
+  );
+  assert.notEqual(
+    checkStrictContradiction(
+      {
+        fullName: 'X',
+        currentTitle: 'Founder',
+        currentCompany: 'Acme AI Studio',
+        location: 'Mumbai, India',
+      },
+      contract,
+    ),
+    null,
+  );
+  assert.equal(
+    checkStrictContradiction(
+      {
+        fullName: 'X',
+        currentTitle: 'Founder',
+        currentCompany: 'Acme AI Studio',
+        location: 'Jersey City, New Jersey, United States',
+      },
+      contract,
+    ),
+    null,
+  );
+  assert.equal(
+    checkStrictContradiction(
+      {
+        fullName: 'X',
+        currentTitle: 'Founder',
+        currentCompany: 'Acme AI Studio',
+        location: 'New York, NY',
+      },
+      contract,
+    ),
+    null,
+  );
+});
+
+test('planner hard timeout for primary Byesu accommodates planning completions without premature abort', () => {
+  assert.equal(PLANNER_PROVIDER_HARD_TIMEOUT_MS.byesu >= 45_000, true);
 });

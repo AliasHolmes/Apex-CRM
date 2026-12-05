@@ -435,6 +435,11 @@ export function sleepWithSignal(waitMs: number, signal?: AbortSignal | null): Pr
 }
 
 export function boundedNumber(value: unknown, fallback: number, min = 0, max = Infinity): number {
+  // An empty env var is "unset": Number("") is 0, which would otherwise clamp
+  // to min (e.g. LLM_STALL_TIMEOUT_MS="" becoming a 50ms stall abort).
+  if (value === null || value === undefined || (typeof value === "string" && value.trim() === "")) {
+    return fallback;
+  }
   const num = Number(value);
   if (!Number.isFinite(num)) return fallback;
   return Math.min(Math.max(num, min), max);
@@ -983,13 +988,16 @@ export function pumpProviderSlotWaitQueue(): void {
       }
       const candidates = waiter.getCandidates();
       const available = candidates.find(
-        (p) => getProviderActiveSlots(p.id) < getProviderConcurrencyLimit(p.id),
+        (p) =>
+          !isProviderProbeInFlight(p.id) &&
+          getProviderActiveSlots(p.id) < getProviderConcurrencyLimit(p.id),
       );
       if (available) {
         providerSlotWaitQueue.splice(i, 1);
         i--;
         waiter.cleanup?.();
         acquireProviderSlot(available.id);
+        markHalfOpenProbeStarted(available.id);
         waiter.resolve(available);
       }
     }
@@ -1021,12 +1029,18 @@ export function waitForProviderSlot(
       }
     };
 
+    // Declared before onAbort/timer so an already-aborted signal cannot hit the
+    // temporal dead zone of the waiter binding below.
+    let waiter: ProviderSlotWaiter | undefined;
+
     onAbort = () => {
       if (settled) return;
       settled = true;
       cleanup();
-      const idx = providerSlotWaitQueue.findIndex((w) => w === waiter);
-      if (idx !== -1) providerSlotWaitQueue.splice(idx, 1);
+      if (waiter) {
+        const idx = providerSlotWaitQueue.findIndex((w) => w === waiter);
+        if (idx !== -1) providerSlotWaitQueue.splice(idx, 1);
+      }
       const abortErr = new Error("LLM request was aborted by caller.");
       abortErr.name = "AbortError";
       reject(abortErr);
@@ -1055,14 +1069,16 @@ export function waitForProviderSlot(
       if (settled) return;
       settled = true;
       cleanup();
-      const idx = providerSlotWaitQueue.findIndex((w) => w === waiter);
-      if (idx !== -1) providerSlotWaitQueue.splice(idx, 1);
+      if (waiter) {
+        const idx = providerSlotWaitQueue.findIndex((w) => w === waiter);
+        if (idx !== -1) providerSlotWaitQueue.splice(idx, 1);
+      }
       const timeoutErr = new Error("LLM request timed out waiting for provider concurrency slot.");
       timeoutErr.name = "TimeoutError";
       reject(timeoutErr);
     }, timeoutMs);
 
-    const waiter: ProviderSlotWaiter = {
+    waiter = {
       getCandidates,
       resolve: (p) => {
         if (settled) {
@@ -1175,6 +1191,21 @@ export function isProviderOut(providerId: string, breaker?: LLMSessionCircuitBre
 export function isProviderCoolingDown(providerId: string): boolean {
   const until = providerCooldowns.get(providerId);
   return Boolean(until && Date.now() < until);
+}
+
+/**
+ * True while the single half-open probe for a recovering provider is in flight.
+ * Other calls must wait instead of piling probes onto a provider that may be down.
+ */
+function isProviderProbeInFlight(providerId: string): boolean {
+  const health = getProviderHealth(providerId);
+  return health.status === "half_open" && Boolean(health.halfOpenActive);
+}
+
+/** Reserve the single half-open probe slot when a recovering provider is dispatched. */
+function markHalfOpenProbeStarted(providerId: string): void {
+  const health = getProviderHealth(providerId);
+  if (health.status === "half_open") health.halfOpenActive = true;
 }
 
 export function getProviderHealthSummaries(): Record<
@@ -1517,16 +1548,23 @@ async function withProviderFallback<T>(
     candidates: LLMProvider[],
   ): Promise<{ provider: LLMProvider; queueWaitMs: number } | null> => {
     const immediate = candidates.find(
-      (p) => isProviderSlotFree(p.id) && !isProviderCoolingDown(p.id),
+      (p) =>
+        isProviderSlotFree(p.id) &&
+        !isProviderCoolingDown(p.id) &&
+        (isHealthProbe || !isProviderProbeInFlight(p.id)),
     );
     if (immediate) {
       acquireProviderSlot(immediate.id);
+      markHalfOpenProbeStarted(immediate.id);
       return { provider: immediate, queueWaitMs: 0 };
     }
     const freeButCooling = candidates.filter((p) => isProviderSlotFree(p.id));
     if (freeButCooling.length > 0 && candidates.every((p) => isProviderCoolingDown(p.id))) {
       for (const p of freeButCooling) {
         providerCooldowns.delete(p.id);
+        // Clear the rate-limit backoff together with the cooldown; otherwise the
+        // admitted call immediately sleeps on the stale backoff while holding a slot.
+        providerRateLimitBackoffUntil.delete(p.id);
         const h = getProviderHealth(p.id);
         if (h.status === "cooling_down") {
           h.status = "healthy";
@@ -3471,15 +3509,19 @@ export async function openAIStructured<T>(
           : {}),
       });
     } catch (error: any) {
+      const messageRejectsJsonMode =
+        error.message.includes("json_validate_failed") ||
+        error.message.includes("Failed to validate JSON") ||
+        error.message.includes("json_validate") ||
+        error.message.includes("response_format") ||
+        error.message.includes("unsupported parameter");
       const isJsonValidationError =
         error instanceof LLMProviderError &&
-        (error.status === 400 ||
-          error.status === 422 ||
-          error.message.includes("json_validate_failed") ||
-          error.message.includes("Failed to validate JSON") ||
-          error.message.includes("json_validate") ||
-          error.message.includes("response_format") ||
-          error.message.includes("unsupported parameter"));
+        (messageRejectsJsonMode ||
+          // A bare 400/422 only implicates response_format when it was actually
+          // sent; otherwise the retry would be byte-identical and the provider
+          // would be blacklisted for an unrelated request error.
+          (effectiveUseJsonMode && (error.status === 400 || error.status === 422)));
 
       if (isJsonValidationError) {
         unsupportedJsonModeProviders.add(provider.name);

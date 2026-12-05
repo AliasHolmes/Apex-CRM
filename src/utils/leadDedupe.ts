@@ -1,4 +1,5 @@
 import type { LinkedInProfile } from '../types';
+import { GENERIC_EMAIL_DOMAINS } from './emailDomains';
 
 export const escapeRegExp = (str: string) =>
   String(str || '').replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
@@ -159,11 +160,6 @@ export const canonicalLinkedInIdentity = (url?: string) => {
   const handle = getLinkedInHandle(unwrapped);
   return handle ? `linkedin:${handle}` : '';
 };
-
-const GENERIC_EMAIL_DOMAINS = new Set([
-  'gmail.com', 'yahoo.com', 'hotmail.com', 'outlook.com', 'icloud.com', 'aol.com',
-  'mail.com', 'zoho.com', 'protonmail.com', 'proton.me', 'gmx.com', 'live.com'
-]);
 
 export const getProfileDomain = (input?: Partial<LinkedInProfile> | Record<string, any>) => {
   if (!input || typeof input !== 'object') return '';

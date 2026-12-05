@@ -323,6 +323,10 @@ export default function ScrapeWorkspace() {
     const activeDiscovery = activeDiscoveryRef.current;
     if (!activeDiscovery) return;
 
+    // Mirror the replacement path: stop the watcher and abort its in-flight
+    // requests so a poll settling after unmount cannot keep mutating state.
+    activeDiscovery.cleanup?.();
+    activeDiscovery.controller.abort();
     miningTraceStore.disconnect(activeDiscovery.sessionId);
     if (activeDiscovery.pollTimer) {
       clearTimeout(activeDiscovery.pollTimer as any);

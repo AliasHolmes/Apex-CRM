@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
 
 export type ApiKeyStatus = 'active' | 'rate_limited' | 'transient_cooldown' | 'exhausted';
-export type ApiKeyFailureKind = 'rate_limited' | 'exhausted' | 'transient' | 'request_invalid' | 'unknown';
+export type ApiKeyFailureKind = 'rate_limited' | 'exhausted' | 'transient' | 'request_invalid' | 'aborted' | 'unknown';
 
 export type ApiKeySummary = {
   label: string;
@@ -153,6 +153,16 @@ export function classifyKeyRotationError(error: unknown): FailureClassification 
   const responseText = typeof anyError?.responseText === 'string' ? anyError.responseText : '';
   const lower = `${message}\n${responseText}`.toLowerCase();
   const statusCode = statusCodeFromError(error);
+
+  // Caller cancellation is not a key failure: it must propagate as AbortError
+  // without marking keys failed or rotating to the next key.
+  const isAbort =
+    anyError?.name === 'AbortError' ||
+    anyError?.code === 'ABORT_ERR' ||
+    /abort/i.test(message);
+  if (isAbort) {
+    return { kind: 'aborted', statusCode, message };
+  }
 
   if (statusCode === 400 || /validation failed|bad request|invalid request|invalid parameter|parameter validation/.test(lower)) {
     return { kind: 'request_invalid', statusCode, message };
@@ -437,7 +447,11 @@ export async function executeWithKeyRotation<T>(
         );
       }
       const classification = classifyKeyRotationError(error);
-      if (classification.kind === 'request_invalid' || classification.kind === 'unknown') {
+      if (
+        classification.kind === 'request_invalid' ||
+        classification.kind === 'unknown' ||
+        classification.kind === 'aborted'
+      ) {
         throw error;
       }
       pool.markFailure(selected.key, classification);

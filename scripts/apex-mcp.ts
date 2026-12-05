@@ -28,6 +28,17 @@ async function startMcpServer() {
   const sessions = new Map<string, ReturnType<typeof createAgentHarnessContext>>();
   let activeSessionId: string | undefined;
 
+  // Finished sessions are dropped after session_finish, and the map is bounded
+  // so a long-running harness process cannot grow without limit.
+  const MAX_CACHED_SESSIONS = 25;
+  const pruneSessions = () => {
+    while (sessions.size > MAX_CACHED_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined || oldest === activeSessionId) break;
+      sessions.delete(oldest);
+    }
+  };
+
   const getContextForArgs = (toolName: string, args: Record<string, any>) => {
     const requestedId =
       typeof args?.session_id === "string" && args.session_id.trim()
@@ -43,12 +54,17 @@ async function startMcpServer() {
       });
       sessions.set(ctx.sessionId, ctx);
       activeSessionId = ctx.sessionId;
+      pruneSessions();
       return ctx;
     }
 
     if (requestedId && sessions.has(requestedId)) {
+      const cached = sessions.get(requestedId)!;
+      // Refresh insertion order so the bound behaves as LRU.
+      sessions.delete(requestedId);
+      sessions.set(requestedId, cached);
       activeSessionId = requestedId;
-      return sessions.get(requestedId)!;
+      return cached;
     }
     if (activeSessionId && sessions.has(activeSessionId)) {
       return sessions.get(activeSessionId)!;
@@ -57,6 +73,7 @@ async function startMcpServer() {
     const fallbackCtx = createAgentHarnessContext();
     sessions.set(fallbackCtx.sessionId, fallbackCtx);
     activeSessionId = fallbackCtx.sessionId;
+    pruneSessions();
     return fallbackCtx;
   };
 
@@ -95,6 +112,9 @@ async function startMcpServer() {
 
     const ctx = getContextForArgs(name, args);
     const execResult = await executeAgentTool(name, args, ctx);
+    if (name === "session_finish") {
+      sessions.delete(ctx.sessionId);
+    }
 
     if (!execResult.ok) {
       return {

@@ -43,6 +43,7 @@ import {
   getLinkedInHandle,
   isValidLinkedInHandle,
   checkHandleNameMismatch,
+  normalizeDedupeValue,
 } from "../../../src/utils/leadDedupe.js";
 import { runWithTransientRetry, boundedNumber } from "../sessionHelpers.js";
 import {
@@ -74,9 +75,6 @@ export type EvidenceMeta = {
   ablatedRequirementId?: string;
   ablatedTerm?: string;
 };
-
-const normalizeDedupeValue = (value?: string) =>
-  (value || "").trim().toLowerCase();
 
 export function cleanSnippetNoise(text?: string): string {
   if (!text || typeof text !== "string") return "";
@@ -900,11 +898,22 @@ export async function executeExtractStage(
     let upgraded = 0;
     let batchRequests = 0;
     let attemptedUpgradeTargets = 0;
+    // Honor the reservation result: when the budget accepts fewer URLs, scrape
+    // only that many and hand the rest back to the Tavily lane.
+    const reservedScrapes = freeTierBudget.reserveBrightDataScrape(upgradeUrls.length);
+    if (!creditReservationEnabled)
+      recordProviderUsage("brightdata", upgradeUrls.length);
+    let reservedRemaining = reservedScrapes;
+    const reservedTargets = targets.filter((item: any) => {
+      if (!String(item.url || "") || reservedRemaining <= 0) return false;
+      reservedRemaining--;
+      return true;
+    });
+    remainingForTavilyExtract.push(
+      ...targets.filter((item: any) => !reservedTargets.includes(item)),
+    );
     try {
-      freeTierBudget.reserveBrightDataScrape(upgradeUrls.length);
-      if (!creditReservationEnabled)
-        recordProviderUsage("brightdata", upgradeUrls.length);
-      for (const batchTargets of chunkBrightDataBatchItems(targets)) {
+      for (const batchTargets of chunkBrightDataBatchItems(reservedTargets)) {
         if (brightDataProviderDisabled) break;
         attemptedUpgradeTargets += batchTargets.length;
         batchRequests++;
@@ -950,9 +959,9 @@ export async function executeExtractStage(
           remainingForTavilyExtract.push(...batchTargets);
         }
       }
-      if (attemptedUpgradeTargets < targets.length) {
+      if (attemptedUpgradeTargets < reservedTargets.length) {
         remainingForTavilyExtract.push(
-          ...targets.slice(attemptedUpgradeTargets),
+          ...reservedTargets.slice(attemptedUpgradeTargets),
         );
       }
     } catch (error: any) {
@@ -961,7 +970,11 @@ export async function executeExtractStage(
         brightDataProviderDisabled = true;
         state.brightDataStats.providerDisabled++;
       }
-      remainingForTavilyExtract.push(...targets);
+      // Only targets that were never attempted: reserving all of them would
+      // re-queue already-upgraded items into the Tavily lane.
+      remainingForTavilyExtract.push(
+        ...reservedTargets.slice(attemptedUpgradeTargets),
+      );
     }
     recordTrace({
       phase: "search",

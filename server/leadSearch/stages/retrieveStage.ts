@@ -339,7 +339,11 @@ export async function executeRetrieveStage(
 
                 try {
                   if (creditReservationEnabled) {
-                    const monthlyReservation = reserveProviderUsage("tavily", 1);
+                    const monthlyReservation = reserveProviderUsage(
+                      "tavily",
+                      1,
+                      tavilyCapabilities?.monthlyLimit,
+                    );
                     if (!monthlyReservation.allowed) {
                       logEvent(
                         `Round ${round}: skipped ablated Tavily task after local monthly reservation.`,
@@ -444,7 +448,7 @@ export async function executeRetrieveStage(
                     }
                   };
                   if (creditReservationEnabled) {
-                    const r = reserveProviderUsage('tavily', 1);
+                    const r = reserveProviderUsage('tavily', 1, tavilyCapabilities?.monthlyLimit);
                     if (!r.allowed) {
                       logEvent(`Round ${round}: skipped rewritten Tavily task after reservation.`);
                     } else {
@@ -852,7 +856,11 @@ export async function executeRetrieveStage(
                       try {
                         const fallbackStarted = Date.now();
                         if (creditReservationEnabled) {
-                          const monthlyReservation = reserveProviderUsage("tavily", 1);
+                          const monthlyReservation = reserveProviderUsage(
+                            "tavily",
+                            1,
+                            tavilyCapabilities?.monthlyLimit,
+                          );
                           if (!monthlyReservation.allowed) {
                             logEvent(
                               `Round ${round}: skipped Tavily fallback task after local monthly reservation.`,
@@ -1151,7 +1159,11 @@ export async function executeRetrieveStage(
                 try {
                   const fallbackStarted = Date.now();
                   if (creditReservationEnabled) {
-                    const monthlyReservation = reserveProviderUsage("tavily", 1);
+                    const monthlyReservation = reserveProviderUsage(
+                      "tavily",
+                      1,
+                      tavilyCapabilities?.monthlyLimit,
+                    );
                     if (!monthlyReservation.allowed) {
                       logEvent(
                         `Round ${round}: skipped Tavily fallback task after local monthly reservation.`,

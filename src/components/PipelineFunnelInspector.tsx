@@ -132,6 +132,8 @@ export function PipelineFunnelInspector({
           dropsByStage.judge.push(candidate);
         } else if (ev.phase === 'selection') {
           dropsByStage.select.push(candidate);
+        } else if (ev.phase === 'enrichment') {
+          dropsByStage.enrich.push(candidate);
         } else {
           dropsByStage.extract.push(candidate);
         }

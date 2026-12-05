@@ -6,6 +6,7 @@ import {
 import { getLeadScore, type EvidenceQuality, type LeadSourceProvider } from "./scoring.js";
 import { isFlagEnabled } from "./featureFlags.js";
 import { abortableSleep } from "../services/sleepUtils.js";
+import { normalizeDedupeValue } from "../../src/utils/leadDedupe.js";
 
 /**
  * Shared per-session helpers used across the discovery engine and stage

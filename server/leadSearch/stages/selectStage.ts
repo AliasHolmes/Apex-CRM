@@ -145,7 +145,7 @@ export async function executeSelectStage(
   const effectiveIntentCap = Math.min(
     leadsNeedingIntent.length,
     companyIntentMaxPerSearch && companyIntentMaxPerSearch > 0
-      ? Math.max(companyIntentMaxPerSearch, dynamicIntentDefault)
+      ? companyIntentMaxPerSearch
       : dynamicIntentDefault,
   );
   const effectiveIntentConcurrency = Math.max(1, companyIntentConcurrency || 1);

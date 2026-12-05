@@ -393,7 +393,9 @@ export function scheduleAdaptiveRetrievalTasks(
   options: AdaptiveSchedulerOptions = {}
 ): AdaptiveScheduleResult {
   const enabled = options.enabled ?? true;
-  const maxTasks = Math.min(Math.max(Math.floor(options.maxTasks ?? 3), 1), 8);
+  // Planner and docs allow up to 12 tasks per round; a lower cap here silently
+  // dropped planned work (9-12 was unreachable).
+  const maxTasks = Math.min(Math.max(Math.floor(options.maxTasks ?? 3), 1), 12);
   const minOutcomeRuns = Math.max(Math.floor(options.minOutcomeRuns ?? 8), 1);
   const explorationStrength = Math.max(Number(options.explorationStrength ?? 1.25), 0);
   const rowsByScope = new Map(rows.map(row => [rowScopeKey(row), row]));

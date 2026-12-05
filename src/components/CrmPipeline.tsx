@@ -44,7 +44,7 @@ import {
 } from '@/lib/pipeline';
 import { useToast } from '@/context/ToastContext';
 import { useLeads } from '@/context/LeadContext';
-import { getNextAction, getNextActionLabel, getReviewStatus, getReviewStatusLabel } from '@/lib/prospectWorkflow';
+import { getLeadProvenance, getNextAction, getNextActionLabel, getReviewStatus, getReviewStatusLabel } from '@/lib/prospectWorkflow';
 import { getMatchScore } from '@/lib/matchScore';
 import { formatRelativeTime } from '@/lib/relativeTime';
 import { Badge } from '@/components/ui/badge';
@@ -118,7 +118,10 @@ function LeadCardBody({ lead, onOpen, openProps }: LeadCardBodyProps) {
   const score = getMatchScore(lead);
   const nextAction = getNextAction(lead);
   const reviewStatus = getReviewStatus(lead);
-  const hasWhyNow = Boolean(lead.postIntentEvidence && lead.postIntentEvidence.quality !== 'none');
+  // Use the shared provenance helper: it falls back to profile.postIntentEvidence,
+  // which is where the add paths actually store it.
+  const postIntentEvidence = getLeadProvenance(lead).postIntentEvidence;
+  const hasWhyNow = Boolean(postIntentEvidence && postIntentEvidence.quality !== 'none');
   const added = formatRelativeTime(lead.createdAt);
 
   return (

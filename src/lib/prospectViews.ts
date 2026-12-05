@@ -145,8 +145,13 @@ export function parseStoredViews(raw: string | null): ProspectView[] {
   return views;
 }
 
+/** Keep the newest views when over the cap (saved views append at the end). */
+export function retainViews(views: readonly ProspectView[]): ProspectView[] {
+  return views.length > MAX_VIEWS ? views.slice(views.length - MAX_VIEWS) : [...views];
+}
+
 export function serializeViews(views: readonly ProspectView[]): string {
-  return JSON.stringify({ version: VIEWS_VERSION, views: views.slice(0, MAX_VIEWS) });
+  return JSON.stringify({ version: VIEWS_VERSION, views: retainViews(views) });
 }
 
 export function createViewId(): string {

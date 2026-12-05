@@ -1560,6 +1560,12 @@ export async function executeDiscoverySession(
         // the fastest query wait for the slowest one in the round. The final pass below
         // still runs for the remainder (and for replenishment items).
         const earlyProcessedItems = new Set<any>();
+        // Streaming-seam exclusion is by URL key, not object identity: the
+        // Bright Data hook hands over freshly mapped copies while roundItems
+        // holds different objects for the same results.
+        const earlyProcessedKeys = new Set<string>();
+        const queueItemKey = (item: any) =>
+          String(item?.url || "").trim().toLowerCase();
         const earlyExtractedKeys = new Set<string>();
         const earlyFusedItems: any[] = [];
         const earlyProfiles: any[] = [];
@@ -1596,6 +1602,10 @@ export async function executeDiscoverySession(
                   const key = itemIdentityKey(item);
                   if (key) earlyExtractedKeys.delete(key);
                 }
+                // The final pass must also be allowed to retry the items this
+                // wave consumed; already-extracted ones are filtered by
+                // seenCandidateKeys, so clearing cannot double-extract.
+                earlyProcessedKeys.clear();
                 console.warn(
                   `[llm] Early extraction wave failed (final pass will retry): ${waveErr?.message || waveErr}`,
                 );
@@ -1608,9 +1618,18 @@ export async function executeDiscoverySession(
           queryRuns: any[];
         }) => {
           if (batch.items.length === 0) return;
-          const fresh = batch.items.filter((item) => !earlyProcessedItems.has(item));
+          const fresh = batch.items.filter((item) => {
+            const key = queueItemKey(item);
+            return key
+              ? !earlyProcessedKeys.has(key)
+              : !earlyProcessedItems.has(item);
+          });
           if (fresh.length === 0) return;
-          for (const item of fresh) earlyProcessedItems.add(item);
+          for (const item of fresh) {
+            earlyProcessedItems.add(item);
+            const key = queueItemKey(item);
+            if (key) earlyProcessedKeys.add(key);
+          }
           const batchFuse = await executeFuseStage(sessionCtx, {
             round,
             roundItems: fresh.map((item) => ({ item, resultIndex: 0 })),
@@ -1666,11 +1685,14 @@ export async function executeDiscoverySession(
 
         // Fuse provider observations before extraction. This retains independent
         // corroboration rather than discarding Bright Data results as duplicates.
-        // Items already fused by the streaming seam are excluded (object identity), so
+        // Items already fused by the streaming seam are excluded by URL key, so
         // rawCandidates counters and the signal store stay exact.
-        const remainingRoundItems = retrieveResult.roundItems.filter(
-          (entry) => !earlyProcessedItems.has(entry.item),
-        );
+        const remainingRoundItems = retrieveResult.roundItems.filter((entry) => {
+          const key = queueItemKey(entry.item);
+          return key
+            ? !earlyProcessedKeys.has(key)
+            : !earlyProcessedItems.has(entry.item);
+        });
         const fuseResult = await executeFuseStage(sessionCtx, {
           round,
           roundItems: remainingRoundItems,

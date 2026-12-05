@@ -1427,11 +1427,20 @@ const textFromToolResult = (result: any) => {
 };
 
 const AUTHWALLED_HOST_PATTERN =
-  /(?:(?:[a-z0-9-]+\.)?linkedin\.com|twitter\.com|x\.com|instagram\.com|facebook\.com|tiktok\.com)/i;
+  /(?:^|\.)(?:linkedin\.com|twitter\.com|x\.com|instagram\.com|facebook\.com|tiktok\.com)$/i;
 
 export function isAuthwalledUrl(url: string): boolean {
   if (!url) return true;
-  return AUTHWALLED_HOST_PATTERN.test(url);
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname;
+  } catch {
+    // Not an absolute URL: take the first authority-looking segment.
+    hostname = url.match(/^(?:[a-z][a-z0-9+.-]*:\/\/)?([^/?#\s]+)/i)?.[1] || '';
+  }
+  // Match the hostname only: a substring test on the whole URL also flagged
+  // e.g. https://notlinkedin.com or ?next=https://linkedin.com/... as authwalled.
+  return AUTHWALLED_HOST_PATTERN.test(hostname.replace(/:\d+$/, ''));
 }
 
 
@@ -2306,13 +2315,11 @@ export async function scrapeBatchAsMarkdown(
           Boolean(item?.content.trim()),
         );
 
-      const initialSuccessCount = cleanUrls.length - retryUrls.length;
-      const initialFailureCount = retryUrls.length;
-      const retrySuccessCount = retryResults.filter(Boolean).length;
-
-      batchToolState.partialSuccesses +=
-        initialSuccessCount + retrySuccessCount;
-      batchToolState.partialFailures += initialFailureCount;
+      // Count final per-URL outcomes: a URL that failed the batch but succeeded
+      // on retry is a success only, and URLs beyond the batch cap are never
+      // "initial successes" (they were only attempted by the retry lane).
+      batchToolState.partialSuccesses += finalItems.length;
+      batchToolState.partialFailures += Math.max(0, cleanUrls.length - finalItems.length);
 
       if (finalItems.length > 0) {
         batchToolState.runtimeVerified = true;

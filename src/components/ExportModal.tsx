@@ -66,7 +66,7 @@ export function ExportModal({
   const [selectedPreset, setSelectedPreset] = useState<ExportPresetId>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem(PRESET_STORAGE_KEY) as ExportPresetId | null;
-      if (saved && EXPORT_PRESETS[saved]) return saved;
+      if (saved && Object.prototype.hasOwnProperty.call(EXPORT_PRESETS, saved)) return saved;
     }
     return 'outreach';
   });
@@ -74,13 +74,14 @@ export function ExportModal({
   const [scope, setScope] = useState<ExportScope>(initialScope);
   const [copied, setCopied] = useState(false);
 
-  // Synchronize initial scope whenever modal opens
+  // Synchronize initial scope whenever modal opens. An explicit "all" request
+  // (Export all) must not be overridden just because a filter is active.
   useEffect(() => {
     if (open) {
-      if (initialScope === 'selected' && selectedLeadIds.size > 0) {
-        setScope('selected');
-      } else if (filteredLeads.length < allLeads.length) {
-        setScope('filtered');
+      if (initialScope === 'selected') {
+        setScope(selectedLeadIds.size > 0 ? 'selected' : 'all');
+      } else if (initialScope === 'filtered') {
+        setScope(filteredLeads.length < allLeads.length ? 'filtered' : 'all');
       } else {
         setScope('all');
       }

@@ -671,7 +671,7 @@ export async function executePlanStage(
   const hasFlywheelCompanies =
     (discoveredCompanies && discoveredCompanies.length > 0) ||
     (signalCompanies && signalCompanies.length > 0);
-  const flywheelSlotsAvailable = planItems.length < maxTasks || maxTasks > 0;
+  const flywheelSlotsAvailable = planItems.length < maxTasks;
   if (hasFlywheelCompanies && flywheelSlotsAvailable) {
     if (discoveredCompanies.length > 0) {
       for (const company of discoveredCompanies) {

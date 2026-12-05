@@ -3919,18 +3919,28 @@ export function insertSearchLog(log: any) {
     );
     cullStmt.run(retentionLimit);
 
-    // P12: Prune llm_stage_logs and completed checkpoints beyond retention limit
+    // P12: Prune llm_stage_logs beyond retention. Only logs tied to a pruned
+    // search log are removed by membership; orphan logs (e.g. agent-brain runs
+    // with no search-log row) are kept for a week so a live session does not
+    // lose its stage logs mid-run.
+    const stageLogCutoffIso = new Date(
+      Date.now() - 7 * 24 * 3600 * 1000,
+    ).toISOString();
     getCachedStatement(
       db,
       `
       DELETE FROM llm_stage_logs
-      WHERE search_log_id IS NULL OR search_log_id NOT IN (
-        SELECT id FROM search_logs
-        ORDER BY timestamp DESC
-        LIMIT ?
+      WHERE (
+        search_log_id IS NOT NULL AND search_log_id NOT IN (
+          SELECT id FROM search_logs
+          ORDER BY timestamp DESC
+          LIMIT ?
+        )
+      ) OR (
+        search_log_id IS NULL AND created_at < ?
       )
     `,
-    ).run(retentionLimit);
+    ).run(retentionLimit, stageLogCutoffIso);
 
     // Finished sessions follow the search-log retention count. Resumable sessions
     // (interrupted/error/cancelled, see readResumableMiningSessions) keep their checkpoint
@@ -4173,7 +4183,12 @@ export function readMiningSessionTokenStats(sessionId: string): MiningSessionTok
     s.avgLatencyMs = s.calls > 0 ? Math.round(s.latencyMs / s.calls) : 0;
   }
 
-  const estimatedCostUsd = totalInput * 0.000001 + totalOutput * 0.000002;
+  // Sum the per-call cost that was actually recorded; a hardcoded $/M rate
+  // ignored provider/model pricing and contradicted logs[].costUsd.
+  const estimatedCostUsd = logs.reduce(
+    (sum, log) => sum + Number(log.costUsd || 0),
+    0,
+  );
 
   return {
     sessionId,

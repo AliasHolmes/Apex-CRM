@@ -4,6 +4,7 @@
  */
 
 import type { Lead } from '../types.js';
+import { GENERIC_EMAIL_DOMAINS as FREE_EMAIL_DOMAINS } from './emailDomains';
 
 export type ExportPresetId = 'outreach' | 'crm' | 'diagnostic' | 'legacy';
 
@@ -23,21 +24,6 @@ export interface ExportPreset {
   description: string;
   columns: readonly ExportColumnDef[];
 }
-
-const FREE_EMAIL_DOMAINS = new Set([
-  'gmail.com',
-  'yahoo.com',
-  'hotmail.com',
-  'outlook.com',
-  'icloud.com',
-  'proton.me',
-  'protonmail.com',
-  'aol.com',
-  'mail.com',
-  'zoho.com',
-  'gmx.com',
-  'yandex.com',
-]);
 
 /**
  * Normalizes a URL into a clean domain name without protocol, www, or path.

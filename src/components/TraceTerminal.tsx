@@ -51,6 +51,14 @@ export const formatDuration = (ms?: number) => {
   return `${minutes}m ${seconds}s`;
 };
 
+/** Single provider attribution used by both the summary and the event filter. */
+function resolveEventProvider(ev: MiningTraceEvent): string {
+  return (
+    ev.provider ||
+    (ev.llm ? 'llm' : ev.tavily ? 'tavily' : ev.brightData ? 'brightdata' : 'system')
+  );
+}
+
 export function useSessionDuration({
   startedAt,
   endedAt,
@@ -174,9 +182,7 @@ export const TraceSummaryViewer = ({
         totalTokens += Number(ev.llm.totalTokens || 0);
         estimatedUsd += Number(ev.llm.estimatedCostUsd || 0);
       }
-      const prov =
-        ev.provider ||
-        (ev.llm ? 'llm' : ev.tavily ? 'tavily' : ev.brightData ? 'brightdata' : 'system');
+      const prov = resolveEventProvider(ev);
       if (!providerMap[prov]) {
         providerMap[prov] = {
           calls: 0,
@@ -264,7 +270,7 @@ export const TraceSummaryViewer = ({
       if (filterStage !== 'all' && ev.phase !== filterStage) return false;
       if (filterStatus !== 'all' && ev.status !== filterStatus) return false;
       if (filterProvider !== 'all') {
-        const prov = ev.provider || (ev.llm ? 'llm' : '');
+        const prov = resolveEventProvider(ev);
         if (prov !== filterProvider) return false;
       }
       if (searchQuery) {
@@ -293,13 +299,13 @@ export const TraceSummaryViewer = ({
     });
   }, [effectiveEvents, filterStage, filterStatus, filterProvider, searchQuery]);
 
-  const handleCopyEventJson = (ev: MiningTraceEvent) => {
+  const handleCopyEventJson = async (ev: MiningTraceEvent) => {
     try {
-      navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
+      await navigator.clipboard.writeText(JSON.stringify(ev, null, 2));
       setCopiedEventJson(true);
       setTimeout(() => setCopiedEventJson(false), 2000);
     } catch {
-      // ignore
+      // Clipboard unavailable or denied: leave the button in its uncopied state.
     }
   };
 

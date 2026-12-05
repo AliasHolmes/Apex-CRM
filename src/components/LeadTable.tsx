@@ -86,6 +86,7 @@ import {
   createViewId,
   parseStoredViews,
   parseTablePrefs,
+  retainViews,
   serializeTablePrefs,
   serializeViews,
   sortLeads,
@@ -97,6 +98,7 @@ import {
   type ProspectView,
 } from '@/lib/prospectViews';
 import { setLockedLeadIds } from '@/lib/leadLocks';
+import { getMatchScore } from '@/lib/matchScore';
 import { toSafeHttpUrl } from '@/lib/safeUrl';
 import {
   getLeadProvenance,
@@ -210,6 +212,8 @@ const LeadTableRow = React.memo(
     const provenance = getLeadProvenance(lead);
     const stageMeta = getPipelineStageMeta(lead.stage);
     const scout = provenance.scout;
+    // Same score the sort and the other views use (includes compositeScore).
+    const matchScore = getMatchScore(lead);
     const rawLinkedInProfileUrl = lead.profile.contactDetails?.linkedinUrl;
     const safeLinkedInProfileUrl = toSafeHttpUrl(rawLinkedInProfileUrl);
     const linkedInSearchUrl = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
@@ -505,7 +509,7 @@ const LeadTableRow = React.memo(
       )}
       {visibleColumns.has('score') && (
         <TableCell className="text-center">
-          {(lead.qualificationScore ?? lead.predictiveScore) ? (
+          {matchScore !== null ? (
             <div className="flex flex-col items-center gap-0.5">
               <Badge
                 variant="outline"
@@ -514,7 +518,7 @@ const LeadTableRow = React.memo(
                   ? `95% Credible Interval: [${provenance.confidenceInterval.lower} - ${provenance.confidenceInterval.upper}] (uncertainty: +/-${provenance.confidenceInterval.uncertainty})`
                   : undefined}
               >
-                {lead.qualificationScore ?? lead.predictiveScore}% Qualified
+                {matchScore}% Qualified
               </Badge>
               {provenance.confidenceInterval && (
                 <span className="text-xs text-muted-foreground font-mono" title="95% Credible Interval bounds">
@@ -1211,9 +1215,11 @@ export default function LeadTable({
   };
 
   const persistViews = useCallback((next: ProspectView[]) => {
-    setViews(next);
+    // Keep memory and storage in sync: over the cap, the newest views win.
+    const retained = retainViews(next);
+    setViews(retained);
     try {
-      window.localStorage.setItem(PROSPECT_VIEWS_STORAGE_KEY, serializeViews(next));
+      window.localStorage.setItem(PROSPECT_VIEWS_STORAGE_KEY, serializeViews(retained));
     } catch {
       triggerToast('This view could not be saved in the browser, so it will be lost on reload.', 'info');
     }

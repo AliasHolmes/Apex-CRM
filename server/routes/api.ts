@@ -444,7 +444,8 @@ router.get("/leads/export", (req, res): any => {
     } = req.query as Record<string, string | undefined>;
 
     const validPreset: ExportPresetId =
-      preset && EXPORT_PRESETS[preset as ExportPresetId]
+      preset &&
+      Object.prototype.hasOwnProperty.call(EXPORT_PRESETS, preset)
         ? (preset as ExportPresetId)
         : "outreach";
 
@@ -480,15 +481,30 @@ router.get("/leads/export", (req, res): any => {
         leadsToExport = leads;
       }
     } else {
-      const result = readLeadsSummary({
-        stage,
-        reviewStatus,
-        nextAction,
-        search,
-        limit: 10000,
-        summaryOnly: false,
-      });
-      leadsToExport = result.leads;
+      // readLeadsSummary clamps a single page to 5,000 rows, so page through it
+      // instead of silently truncating a larger export.
+      const EXPORT_PAGE_SIZE = 5000;
+      const EXPORT_MAX_ROWS = 10000;
+      const collected: Lead[] = [];
+      let total = 0;
+      for (let offset = 0; offset < EXPORT_MAX_ROWS; offset += EXPORT_PAGE_SIZE) {
+        const page = readLeadsSummary({
+          stage,
+          reviewStatus,
+          nextAction,
+          search,
+          limit: EXPORT_PAGE_SIZE,
+          offset,
+          summaryOnly: false,
+        });
+        total = page.total;
+        collected.push(...page.leads);
+        if (page.leads.length < EXPORT_PAGE_SIZE) break;
+      }
+      leadsToExport = collected.slice(0, EXPORT_MAX_ROWS);
+      if (total > leadsToExport.length) {
+        res.setHeader("X-Export-Truncated", String(total - leadsToExport.length));
+      }
     }
 
     const csv = serializeLeadsToCsv(leadsToExport, validPreset);
@@ -1937,10 +1953,17 @@ router.post("/saved-searches", (req, res): any => {
       return res.status(400).json({ apiVersion: 1, error: "Invalid saved search ID format." });
     }
     const query = String(req.body?.query || "").trim();
+    const name = String(req.body?.name || "").trim();
+    if (!name || !query) {
+      return res.status(400).json({
+        apiVersion: 1,
+        error: "A saved search needs a name and a query.",
+      });
+    }
     const spec = normalizeSearchSpec(req.body?.spec, query);
     const record = upsertSavedSearch({
       id: typeof rawId === "string" ? rawId : undefined,
-      name: String(req.body?.name || "").trim(),
+      name,
       query,
       spec,
       mode: spec.mode,

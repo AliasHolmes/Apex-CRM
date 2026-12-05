@@ -16,4 +16,11 @@
   } catch (error) {
     document.documentElement.classList.add('dark');
   }
+  // Activate the non-blocking webfont stylesheet. An inline onload handler
+  // would be blocked by the production CSP (script-src 'self'), leaving the
+  // link stuck at media="print".
+  document.addEventListener('DOMContentLoaded', function () {
+    var fontLink = document.querySelector('link[data-nonblocking-font]');
+    if (fontLink) fontLink.media = 'all';
+  });
 })();

@@ -33,7 +33,7 @@ export interface ExportPreset {
 export function extractCleanDomain(lead: Lead): string {
   const l = lead as any;
   const rawUrl =
-    l.companyAttribution?.companyDomain ||
+    (l.companyAttribution ?? l.profile?.companyAttribution)?.companyDomain ||
     l.companyIntentEvidence?.websiteUrl ||
     l.companyAccount?.website ||
     l.profile?.contactDetails?.website ||
@@ -107,7 +107,7 @@ export function extractIcebreakerQuote(lead: Lead): string {
   const l = lead as any;
 
   // 1. Verbatim quote from company attribution
-  const attrQuote = l.companyAttribution?.verbatimEvidenceQuote;
+  const attrQuote = (l.companyAttribution ?? l.profile?.companyAttribution)?.verbatimEvidenceQuote;
   if (typeof attrQuote === 'string' && attrQuote.trim()) {
     return attrQuote.trim();
   }
@@ -200,7 +200,7 @@ export function extractIntentCategoryLabel(lead: Lead): string {
     return lead.buyingSignalsDetected.join('; ');
   }
 
-  if (l.companyAttribution?.verdict === 'verified_fit') {
+  if ((l.companyAttribution ?? l.profile?.companyAttribution)?.verdict === 'verified_fit') {
     return 'verified_fit';
   }
 
@@ -314,7 +314,7 @@ const COL_COMPANY_WEBSITE: ExportColumnDef = {
   category: 'company',
   getValue: (l) => {
     const raw =
-      (l as any).companyAttribution?.companyDomain ||
+      ((l as any).companyAttribution ?? (l as any).profile?.companyAttribution)?.companyDomain ||
       (l as any).companyIntentEvidence?.websiteUrl ||
       l.companyAccount?.website ||
       l.profile?.contactDetails?.website ||
@@ -340,7 +340,7 @@ const COL_BUSINESS_MODEL: ExportColumnDef = {
   header: 'Business Model',
   description: 'Commercial model (e.g. software_product, agency_services, b2b_saas)',
   category: 'company',
-  getValue: (l) => (l as any).companyAttribution?.businessModel || '',
+  getValue: (l) => ((l as any).companyAttribution ?? (l as any).profile?.companyAttribution)?.businessModel || '',
 };
 
 const COL_PRIMARY_OFFERING: ExportColumnDef = {
@@ -348,7 +348,7 @@ const COL_PRIMARY_OFFERING: ExportColumnDef = {
   header: 'Primary Offering',
   description: 'Core product or service offering',
   category: 'company',
-  getValue: (l) => (l as any).companyAttribution?.primaryOffering || '',
+  getValue: (l) => ((l as any).companyAttribution ?? (l as any).profile?.companyAttribution)?.primaryOffering || '',
 };
 
 const COL_EMAIL: ExportColumnDef = {
@@ -391,7 +391,7 @@ const COL_INDUSTRY: ExportColumnDef = {
   getValue: (l) =>
     l.profile?.industry && l.profile.industry !== 'Tech'
       ? l.profile.industry
-      : (l as any).companyAttribution?.industry || l.profile?.industry || 'Tech',
+      : ((l as any).companyAttribution ?? (l as any).profile?.companyAttribution)?.industry || l.profile?.industry || 'Tech',
 };
 
 const COL_PRIORITY_TIER: ExportColumnDef = {
@@ -893,6 +893,10 @@ export function serializeLeadsToTsv(
   return [headings, ...rows].join('\n');
 }
 
+export function withUtf8Bom(content: string): string {
+  return content.charCodeAt(0) === 0xfeff ? content : `\uFEFF${content}`;
+}
+
 /**
  * Triggers a file download in the browser.
  */
@@ -906,7 +910,7 @@ export function downloadCsvFile(
   const date = dateSuffix || new Date().toISOString().slice(0, 10);
   const filename = `apex_crm_${presetId}_${date}.csv`;
 
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([withUtf8Bom(csvContent)], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);

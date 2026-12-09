@@ -89,9 +89,7 @@ test("Intent Heuristic Pre-screening: hasPlausibleIntentEvidence filters accurat
   const attributionSignalLead = {
     headline: "Managing Partner",
     companyAttribution: {
-      result: {
-        evidenceQuote: "Recent funding round announced to expand delivery team and open roles.",
-      },
+      verbatimEvidenceQuote: "Recent funding round announced to expand delivery team and open roles.",
     },
   };
   assert.equal(hasPlausibleIntentEvidence(attributionSignalLead), true);

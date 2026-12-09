@@ -4,6 +4,7 @@ import {
   executeAgentTool,
   finalizeHarnessSessionRecord,
   isHarnessSessionAborted,
+  loadAgentHarnessContext,
   toOpenAITools,
   type AgentHarnessContext,
   type AgentHarnessProgressEvent,
@@ -60,6 +61,12 @@ export interface AgentHarnessRunOptions {
   keywords?: string[];
   maxTurns?: number;
   modelOverride?: string;
+  /**
+   * Resume from the durable checkpoint stored for `sessionId` instead of starting from an
+   * empty context. Restores the already-issued queries, candidate URLs, persisted lead ids
+   * and provider counters, and keeps the stored checkpoint in place.
+   */
+  resumeFromCheckpoint?: boolean;
   onProgress?: (evt: AgentHarnessProgressEvent) => void;
   addExternalLog?: (sessionId: string, line: string) => void;
   finalizeExternalSession?: (sessionId: string) => void;
@@ -155,7 +162,7 @@ function formatToolResultForModel(payload: any): string {
 export async function executeAgentHarnessSession(
   options: AgentHarnessRunOptions,
 ): Promise<AgentHarnessRunResult> {
-  const ctx = createAgentHarnessContext({
+  const contextOptions = {
     sessionId: options.sessionId,
     promptQuery: options.promptQuery,
     requestedLimit: options.requestedLimit,
@@ -166,7 +173,14 @@ export async function executeAgentHarnessSession(
     onProgress: options.onProgress,
     addExternalLog: options.addExternalLog,
     finalizeExternalSession: options.finalizeExternalSession,
-  });
+  };
+  // A resumed run rebuilds the context from the durable checkpoint (queries already issued,
+  // candidate URLs already seen, leads already persisted, provider counters) instead of
+  // starting empty, so the session continues instead of re-searching and re-saving.
+  const isResume = Boolean(options.resumeFromCheckpoint && options.sessionId);
+  const ctx = isResume
+    ? loadAgentHarnessContext(options.sessionId as string, contextOptions)
+    : createAgentHarnessContext(contextOptions);
 
   const llmCall: HarnessLlmClient = options.llmClient || openAIChatWithTools;
   if (!options.llmClient && !hasOpenAIKey()) {
@@ -200,16 +214,23 @@ export async function executeAgentHarnessSession(
     completedAt: null,
     errorMessage: null,
     cancellationRequestedAt: null,
-    checkpoint: null,
+    // A fresh run clears any checkpoint left behind by a previous session id; a resume must
+    // NOT clear it, because it is the only copy of the state the restored context came from
+    // and the next tool call overwrites it anyway.
+    ...(isResume ? {} : { checkpoint: null }),
   });
   ctx.addExternalLog?.(
     ctx.sessionId,
-    `[AgentHarness:init] Started autonomous session ${ctx.sessionId} for ${ctx.requestedLimit} leads.`,
+    isResume
+      ? `[AgentHarness:init] Resumed session ${ctx.sessionId} with ${ctx.persistedIds.length}/${ctx.requestedLimit} leads already saved and ${ctx.searchQueries.length} queries already issued.`
+      : `[AgentHarness:init] Started autonomous session ${ctx.sessionId} for ${ctx.requestedLimit} leads.`,
   );
   ctx.onProgress?.({
     phase: "init",
-    message: `Initialized Agent Harness session ${ctx.sessionId} for target ${ctx.requestedLimit} leads (stage: ${ctx.stage}).`,
-    count: 0,
+    message: isResume
+      ? `Resumed Agent Harness session ${ctx.sessionId} (${ctx.persistedIds.length}/${ctx.requestedLimit} leads already saved).`
+      : `Initialized Agent Harness session ${ctx.sessionId} for target ${ctx.requestedLimit} leads (stage: ${ctx.stage}).`,
+    count: ctx.persistedIds.length,
     total: ctx.requestedLimit,
   });
 
@@ -219,11 +240,14 @@ export async function executeAgentHarnessSession(
   );
 
   const systemPrompt = buildHarnessSystemPrompt(ctx, options);
+  const resumeNote = isResume
+    ? `\n\nIMPORTANT: this session is being RESUMED after an interruption. ${ctx.persistedIds.length} lead(s) are already saved in CRM and ${ctx.searchQueries.length} search queries were already issued in the interrupted run - do not repeat those queries or re-save those leads. Continue with new angles until the target is met, then call \`session_finish\`.`
+    : "";
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt },
     {
       role: "user",
-      content: `Find and curate ${ctx.requestedLimit} high-quality prospects matching this brief:\n\n"${ctx.promptQuery}"\n\nSave them cleanly to CRM via \`crm_save_leads\` (target stage: ${ctx.stage}) and call \`session_finish\` once done.`,
+      content: `Find and curate ${ctx.requestedLimit} high-quality prospects matching this brief:\n\n"${ctx.promptQuery}"\n\nSave them cleanly to CRM via \`crm_save_leads\` (target stage: ${ctx.stage}) and call \`session_finish\` once done.${resumeNote}`,
     },
   ];
 

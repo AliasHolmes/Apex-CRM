@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/React-19.2-61DAFB?logo=react&logoColor=black" alt="React" />
     <img src="https://img.shields.io/badge/Vite-8.2-646CFF?logo=vite&logoColor=white" alt="Vite" />
     <img src="https://img.shields.io/badge/TailwindCSS-4.3-38B2AC?logo=tailwind-css&logoColor=white" alt="Tailwind CSS" />
-    <img src="https://img.shields.io/badge/SQLite-Schema_v30-003B57?logo=sqlite&logoColor=white" alt="SQLite Schema v30" />
+    <img src="https://img.shields.io/badge/SQLite-Schema_v31-003B57?logo=sqlite&logoColor=white" alt="SQLite Schema v31" />
     <img src="https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/Lead_Engine-Passing-10B981" alt="Lead Engine Tests" />
   </p>
@@ -452,16 +452,16 @@ Automated backups are created under `.apex-data/backups/` before schema migratio
 
 ## Verification & Testing
 
-Apex CRM maintains an extensive test suite across 215 files in `test/` (210 `.test.ts` unit/integration suites + 1 evaluation harness + 1 mock provider helper + 1 corpus module + 2 replay fixtures, run via `npm test`), including the Phase 0 intelligence eval harness (`test/queryIntelligence.eval.ts`, 30+ gold briefs) and provider concurrency tests (`test/byesuConcurrency.test.ts`):
+Apex CRM maintains an extensive test suite across 217 files in `test/` (212 top-level `.test.ts` unit/integration suites + 1 evaluation harness + 1 mock provider helper + 1 corpus module + 2 replay fixtures, all run via `npm test`), including the Phase 0 intelligence eval harness (`test/queryIntelligence.eval.ts`, 30+ gold briefs, offline and included in `npm test`) and provider concurrency tests (`test/byesuConcurrency.test.ts`):
 
 ```bash
 # Typecheck (0 errors)
 npm run typecheck
 
-# Full test suite (210 .test.ts files as of 2026-11-26; tsx runner - last attested full run 2026-11-04: 1,385 pass / 0 fail)
+# Full test suite (212 top-level .test.ts files plus test/queryIntelligence.eval.ts; tsx runner - last attested full run 2026-11-04: 1,385 pass / 0 fail)
 npm test
 
-# Query Intelligence Eval Harness (13 tests across 30+ gold briefs)
+# Query Intelligence Eval Harness only (13 tests across 30+ gold briefs; also covered by npm test)
 npm run test:eval
 
 # Full Lead Engine Suite
@@ -487,7 +487,7 @@ npm run test:dedupe
 ```text
 docs/
   CODEBASE_INDEX.md          Measured architecture, module inventory, and audit ledger
-  adr/                       Architecture Decision Records (ADR-0001 through ADR-0022)
+  adr/                       Architecture Decision Records (ADR-0001 through ADR-0023)
 src/
   components/                React UI components, modals, tables, badges
     ConflictDialog.tsx       Interactive B2 lead revision conflict resolution dialog
@@ -542,7 +542,7 @@ server/
     scoring.ts               Composite scoring, freshness decay, MMR diversity & brief-gated authority weighting
     telemetry.ts             Cost, token, and execution logging
   db.ts                      SQLite v30 schema (incl. candidate_verdicts, company_profiles, lead_outcomes, llm_completion_cache, leads_fts, migrations 28-30)
-test/                        Automated unit, integration, replay, and eval test suites (215 files: 210 .test.ts + 1 .eval.ts + helpers/fixtures)
+test/                        Automated unit, integration, replay, and eval test suites (217 files: 212 .test.ts + 1 .eval.ts + helpers/fixtures)
 scripts/                     Dev orchestrator (`scripts/dev.ts`)
 .env.example                 Configuration variables and default settings
 ```

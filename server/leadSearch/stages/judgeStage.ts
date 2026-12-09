@@ -245,7 +245,7 @@ export function shouldParkWithheldCandidate(
   if (
     attr &&
     !attr.fromStoredProfile &&
-    attr.queryAlignment === "contradicts_brief"
+    attr.queryAlignment === "contradicts"
   ) {
     return false;
   }
@@ -1498,6 +1498,39 @@ export async function evaluateIncrementalJudgeBatches(
       completedBatches,
     },
   });
+
+  // Unverified-lead safety net (opt-in, default OFF): close a shortfall against the requested
+  // target by promoting the top-scoring accepted leads. This call site owns the
+  // ENABLE_UNVERIFIED_SAFETY_NET_PROMOTION gate; `promoteSafetyNetCandidates` owns the policy.
+  // It mutates the promoted leads (finalSelectionScore on every considered lead; qualification,
+  // whyThisLead and isRescued on each promoted lead) and appends them to `state.qualifiedLeads`,
+  // which is the session's qualified pool. Promoted leads are deliberately NOT added to
+  // `qualifiedCandidates`, so the caller's own commit path cannot add them a second time.
+  const safetyNetTarget = Number(config.targetLimit);
+  const safetyNetQualifiedPool = Array.isArray(state.qualifiedLeads)
+    ? state.qualifiedLeads
+    : null;
+  const knownQualifiedCount =
+    (safetyNetQualifiedPool?.length || 0) + qualifiedCandidates.length;
+  if (
+    process.env.ENABLE_UNVERIFIED_SAFETY_NET_PROMOTION === "true" &&
+    safetyNetQualifiedPool !== null &&
+    Number.isFinite(safetyNetTarget) &&
+    safetyNetTarget > 0 &&
+    knownQualifiedCount < safetyNetTarget &&
+    !state.abortController?.signal.aborted
+  ) {
+    const shortfall = safetyNetTarget - knownQualifiedCount;
+    const safetyNetResult = promoteSafetyNetCandidates({
+      acceptedLeads: Array.isArray(state.acceptedLeads) ? state.acceptedLeads : [],
+      qualifiedLeads: safetyNetQualifiedPool,
+      contract,
+      shortfall,
+    });
+    logEvent(
+      `Round ${round} Safety net: promoted ${safetyNetResult.promoted} of ${safetyNetResult.considered} eligible accepted lead(s) to close a shortfall of ${shortfall} (${knownQualifiedCount}/${safetyNetTarget} qualified before promotion).`,
+    );
+  }
 
   return {
     qualifiedCandidates,

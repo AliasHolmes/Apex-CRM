@@ -393,6 +393,9 @@ export const buildFallbackQueryPlan = (
   const geoRes = resolveGeo(base);
   let metros: string[] = [...geoRes.metros];
   let countryAnchor: string | null = geoRes.countryAnchor;
+  // Whether the brief named the country itself, as opposed to a city whose country was
+  // inferred below. Only an explicit country may be widened with additional hubs.
+  const countryIsExplicit = Boolean(geoRes.countryAnchor);
   // G24: recognize metros/cities as location anchors for city-only geos
   // ("CEOs in London") by scanning COUNTRY_TO_METROS values.
   if (!countryAnchor) {
@@ -414,6 +417,21 @@ export const buildFallbackQueryPlan = (
     const canonical = COUNTRY_CANONICAL_MAP[countryAnchor.toLowerCase()] || countryAnchor;
     const hubs = COUNTRY_TO_METROS[canonical.toLowerCase()] || COUNTRY_TO_METROS[countryAnchor.toLowerCase()];
     if (hubs && hubs.length > 0) metros = [...hubs];
+  }
+  // A brief that names the country plus one city ("AI consultancy in Berlin Germany")
+  // resolves to a single metro, which left the second metro slot falling back to the bare
+  // country and produced only one city-qualified query. Top the list up with the country's
+  // other hubs so both metro slots stay city-qualified. A city-only brief keeps its single
+  // metro: widening it would search outside the location the user asked for.
+  if (countryIsExplicit && countryAnchor && metros.length < 2) {
+    const canonical = COUNTRY_CANONICAL_MAP[countryAnchor.toLowerCase()] || countryAnchor;
+    const hubs = COUNTRY_TO_METROS[canonical.toLowerCase()] || COUNTRY_TO_METROS[countryAnchor.toLowerCase()];
+    if (hubs) {
+      for (const hub of hubs) {
+        if (metros.length >= 2) break;
+        if (!metros.some((m) => m.toLowerCase() === hub.toLowerCase())) metros.push(hub);
+      }
+    }
   }
 
   // Extract core company topic/vertical from query

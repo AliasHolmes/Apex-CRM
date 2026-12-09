@@ -295,6 +295,7 @@ export const DEFAULT_PROVIDER_COST_PER_1M: Record<string, { input: number; outpu
   openai: { input: 2.5, output: 10.0 }, // gpt-4o
   gemini: { input: 0.15, output: 0.6 }, // gemini-2.5-flash
   groq: { input: 0.59, output: 0.79 },
+  openrouter: { input: 0.3, output: 0.9 }, // OpenRouter public pricing (devstral-2512 reference)
   default: { input: 1.5, output: 6.0 },
 };
 
@@ -303,6 +304,7 @@ export const DEFAULT_MODEL_COST_PER_1M: Record<string, { input: number; output: 
   "gemini-4-hydrogen-sonar": { input: 0.0, output: 0.0 }, // OmniRoute local -- no USD billing
   "devstral-2512":           { input: 0.3, output: 0.9 }, // OpenRouter public pricing
   "qwen/qwen3.8-27b":        { input: 0.29, output: 0.59 }, // Groq public pricing
+  "meta-llama/llama-3.3-70b-instruct:free": { input: 0.0, output: 0.0 }, // OpenRouter free tier -- no USD billing
   // Legacy entries kept for historical session replay
   "gemini-3.8-flash-high":   { input: 0.0, output: 0.0 }, // Deprecated OmniRoute local -- no USD billing
   "gemini-2.5-flash": { input: 0.15, output: 0.6 },

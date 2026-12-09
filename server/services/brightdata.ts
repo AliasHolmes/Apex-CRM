@@ -82,11 +82,26 @@ export type BrightDataStateEvent = {
   timestamp: string;
 };
 
-let brightDataStateListener: ((event: BrightDataStateEvent) => void) | undefined;
+// Default consumer so no emitted state event is silently dropped: provider rate limits,
+// sticky Bing transitions and empty-SERP self-heal retries stay visible in the logs
+// until a caller installs its own listener.
+const defaultBrightDataStateListener = (event: BrightDataStateEvent) => {
+  const details: string[] = [];
+  if (event.cooldownSeconds !== undefined)
+    details.push(`cooldownSeconds=${event.cooldownSeconds}`);
+  if (event.attempt !== undefined) details.push(`attempt=${event.attempt}`);
+  if (event.message) details.push(`message=${event.message}`);
+  details.push(`timestamp=${event.timestamp}`);
+  console.warn(`[brightdata] ${event.type} ${details.join(" ")}`);
+};
+
+let brightDataStateListener: ((event: BrightDataStateEvent) => void) | undefined =
+  defaultBrightDataStateListener;
 export function setBrightDataStateListener(
   listener?: (event: BrightDataStateEvent) => void,
 ) {
-  brightDataStateListener = listener;
+  // Passing no listener restores the default logging listener rather than muting events.
+  brightDataStateListener = listener || defaultBrightDataStateListener;
 }
 
 export function emitBrightDataState(event: Omit<BrightDataStateEvent, "timestamp">) {
@@ -693,6 +708,9 @@ const keyFailureKindForBrightData = (
   )
     return "request_invalid";
   if (classified.reasonCode === "transport_transient") return "transient";
+  // HTTP 429 must cool/rotate the throttled token; keyRotator applies its rate-limit
+  // cooldown when classification.cooldownMs is undefined.
+  if (classified.reasonCode === "provider_rate_limit") return "rate_limited";
   return "unknown";
 };
 
@@ -1791,11 +1809,16 @@ export async function brightDataSearchDataset(
 async function fetchPersonProfilesChunk(
   targetUrls: string[],
   effectiveTimeout: number,
+  signal?: AbortSignal,
 ): Promise<any[]> {
   if (targetUrls.length === 0) return [];
+  if (signal?.aborted) return [];
   const res = await withBrightDataClient(
     "run_scraper",
     async (client) => {
+      // The initial run_scraper call consumes up to effectiveTimeout, so the poll budget is
+      // measured from the same start instead of granting a second full timeout.
+      const deadline = Date.now() + effectiveTimeout;
       const toolResult = await withHardTimeout(
         client.callTool(
           {
@@ -1830,31 +1853,46 @@ async function fetchPersonProfilesChunk(
         return [];
       }
 
-      const deadline = Date.now() + effectiveTimeout;
       if (parsed?.status === "running" && parsed?.snapshot_id) {
-        while (Date.now() + 2000 < deadline) {
-          await abortableSleep(2000);
-          try {
-            const pollResult = await client.callTool(
-              {
-                name: "get_scraper_results",
-                arguments: { snapshot_id: parsed.snapshot_id },
-              },
-              undefined,
-              { timeout: 10_000 },
-            );
-            const pollText = textFromToolResult(pollResult);
-            if (!pollText) continue;
-            const pollParsed = JSON.parse(pollText);
-            if (pollParsed?.status === "ready") {
-              parsed = pollParsed;
-              break;
+        const pollForResults = async () => {
+          while (Date.now() + 2000 < deadline) {
+            try {
+              await abortableSleep(2000, signal);
+            } catch {
+              // Cancelled: stop polling instead of paying for further snapshot reads.
+              return;
             }
-            if (pollParsed?.status === "failed" || pollParsed?.status === "canceled") {
-              parsed = pollParsed;
-              break;
-            }
-          } catch {}
+            try {
+              const pollResult = await client.callTool(
+                {
+                  name: "get_scraper_results",
+                  arguments: { snapshot_id: parsed.snapshot_id },
+                },
+                undefined,
+                { timeout: 10_000 },
+              );
+              const pollText = textFromToolResult(pollResult);
+              if (!pollText) continue;
+              const pollParsed = JSON.parse(pollText);
+              if (pollParsed?.status === "ready") {
+                parsed = pollParsed;
+                break;
+              }
+              if (pollParsed?.status === "failed" || pollParsed?.status === "canceled") {
+                parsed = pollParsed;
+                break;
+              }
+            } catch {}
+          }
+        };
+        try {
+          await withHardTimeout(
+            pollForResults(),
+            Math.max(0, deadline - Date.now()),
+            "Bright Data get_scraper_results (gd_l1viktl72bvl7bjuj0)",
+          );
+        } catch {
+          // Poll budget exhausted: fall through with the last known status.
         }
       }
 
@@ -1869,13 +1907,14 @@ async function fetchPersonProfilesChunk(
 export async function brightDataGetPersonProfile(
   url: string,
   timeoutMs: number = 120_000,
+  signal?: AbortSignal,
 ): Promise<any | null> {
   const targetUrl = normalizeBrightDataUrl(url);
   if (!targetUrl || !isBrightDataConfigured() || isBrightDataCoolingDown()) return null;
 
   const minTimeout = Number(process.env.BRIGHTDATA_MIN_PROFILE_TIMEOUT_MS) || 50_000;
   const effectiveTimeout = Math.max(timeoutMs, minTimeout);
-  const records = await fetchPersonProfilesChunk([targetUrl], effectiveTimeout);
+  const records = await fetchPersonProfilesChunk([targetUrl], effectiveTimeout, signal);
   const record = records[0];
   if (!record || record.error) {
     if (record?.error) {
@@ -1893,9 +1932,11 @@ export async function brightDataGetPersonProfilesBatch(
   urls: string[],
   timeoutMs: number = 120_000,
   chunkSize: number = 5,
+  signal?: AbortSignal,
 ): Promise<Map<string, any>> {
   const resultMap = new Map<string, any>();
   if (!isBrightDataConfigured() || isBrightDataCoolingDown()) return resultMap;
+  if (signal?.aborted) return resultMap;
 
   const minTimeout = Number(process.env.BRIGHTDATA_MIN_PROFILE_TIMEOUT_MS) || 60_000;
   const effectiveTimeout = Math.max(timeoutMs, minTimeout);
@@ -1916,6 +1957,7 @@ export async function brightDataGetPersonProfilesBatch(
     const records = await fetchPersonProfilesChunk(
       chunk.map((c) => c.targetUrl),
       effectiveTimeout,
+      signal,
     );
 
     for (let idx = 0; idx < records.length; idx++) {
@@ -1944,9 +1986,11 @@ export async function brightDataGetPersonProfilesBatch(
 export async function brightDataGetCompanyProfile(
   url: string,
   timeoutMs: number = 120_000,
+  signal?: AbortSignal,
 ): Promise<any | null> {
   const targetUrl = normalizeBrightDataUrl(url);
   if (!targetUrl || !isBrightDataConfigured() || isBrightDataCoolingDown()) return null;
+  if (signal?.aborted) return null;
 
   const minTimeout = Number(process.env.BRIGHTDATA_MIN_PROFILE_TIMEOUT_MS) || 50_000;
   const effectiveTimeout = Math.max(timeoutMs, minTimeout);
@@ -1954,6 +1998,9 @@ export async function brightDataGetCompanyProfile(
   return await withBrightDataClient(
     "run_scraper",
     async (client) => {
+      // The initial run_scraper call consumes up to effectiveTimeout, so the poll budget is
+      // measured from the same start instead of granting a second full timeout.
+      const deadline = Date.now() + effectiveTimeout;
       const toolResult = await withHardTimeout(
         client.callTool(
           {
@@ -1988,31 +2035,46 @@ export async function brightDataGetCompanyProfile(
         return null;
       }
 
-      const deadline = Date.now() + effectiveTimeout;
       if (parsed?.status === "running" && parsed?.snapshot_id) {
-        while (Date.now() + 2000 < deadline) {
-          await abortableSleep(2000);
-          try {
-            const pollResult = await client.callTool(
-              {
-                name: "get_scraper_results",
-                arguments: { snapshot_id: parsed.snapshot_id },
-              },
-              undefined,
-              { timeout: 10_000 },
-            );
-            const pollText = textFromToolResult(pollResult);
-            if (!pollText) continue;
-            const pollParsed = JSON.parse(pollText);
-            if (pollParsed?.status === "ready") {
-              parsed = pollParsed;
-              break;
+        const pollForResults = async () => {
+          while (Date.now() + 2000 < deadline) {
+            try {
+              await abortableSleep(2000, signal);
+            } catch {
+              // Cancelled: stop polling instead of paying for further snapshot reads.
+              return;
             }
-            if (pollParsed?.status === "failed" || pollParsed?.status === "canceled") {
-              parsed = pollParsed;
-              break;
-            }
-          } catch {}
+            try {
+              const pollResult = await client.callTool(
+                {
+                  name: "get_scraper_results",
+                  arguments: { snapshot_id: parsed.snapshot_id },
+                },
+                undefined,
+                { timeout: 10_000 },
+              );
+              const pollText = textFromToolResult(pollResult);
+              if (!pollText) continue;
+              const pollParsed = JSON.parse(pollText);
+              if (pollParsed?.status === "ready") {
+                parsed = pollParsed;
+                break;
+              }
+              if (pollParsed?.status === "failed" || pollParsed?.status === "canceled") {
+                parsed = pollParsed;
+                break;
+              }
+            } catch {}
+          }
+        };
+        try {
+          await withHardTimeout(
+            pollForResults(),
+            Math.max(0, deadline - Date.now()),
+            "Bright Data get_scraper_results (gd_l1vikfnt1wgvvqz95w)",
+          );
+        } catch {
+          // Poll budget exhausted: fall through with the last known status.
         }
       }
 
@@ -2315,11 +2377,17 @@ export async function scrapeBatchAsMarkdown(
           Boolean(item?.content.trim()),
         );
 
-      // Count final per-URL outcomes: a URL that failed the batch but succeeded
-      // on retry is a success only, and URLs beyond the batch cap are never
-      // "initial successes" (they were only attempted by the retry lane).
+      // Count per-URL outcomes. A URL the batch returned empty (or omitted entirely) and
+      // that the single-page retry lane had to recover is still a batch-level partial
+      // failure, so it is counted here; a URL that never produced content counts as a
+      // failure too. URLs beyond the provider batch cap were never attempted by the batch
+      // lane, so they are not batch failures.
+      const batchAttemptedUrls = new Set(batchUrls);
+      const batchChildFailures = retryUrls.filter((url) =>
+        batchAttemptedUrls.has(url),
+      ).length;
       batchToolState.partialSuccesses += finalItems.length;
-      batchToolState.partialFailures += Math.max(0, cleanUrls.length - finalItems.length);
+      batchToolState.partialFailures += batchChildFailures;
 
       if (finalItems.length > 0) {
         batchToolState.runtimeVerified = true;
@@ -2351,6 +2419,11 @@ export type BrightDataSearchOptions = {
   allowBingFallback?: boolean;
   onEngineAttempt?: (engine: "google" | "bing") => void;
   onBingFallback?: (event: { query: string; resultsCount: number }) => void;
+  /** Fires before the empty-body self-heal retry so callers can log/trace it. */
+  onEmptyBodyRetry?: (context: {
+    error: BrightDataError;
+    attempt: number;
+  }) => void | Promise<void>;
   start?: number;
   page?: number;
   timeRange?: "hour" | "day" | "week" | "month" | "year" | "any";
@@ -2778,6 +2851,12 @@ export async function brightDataSearch(
         }
         throw error;
       }
+    },
+    // Forward cancellation and the retry hook: without the signal the recovery delay is not
+    // abort-aware and a cancelled session still pays for a second SERP call nobody reads.
+    {
+      signal: options?.signal,
+      onRetry: options?.onEmptyBodyRetry,
     },
   );
 

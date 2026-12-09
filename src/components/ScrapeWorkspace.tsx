@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useToast } from '../context/ToastContext';
 import { useLeads, notifyLeadsUpdated } from '../context/LeadContext';
 import { isDiscoveryProviderConfigured } from '@/lib/ui';
-import { buildProfileDedupeKeys, hasDuplicateProfile } from '@/utils/leadDedupe';
+import { hasDuplicateLead } from '@/utils/leadDedupe';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { 
   Globe, 
@@ -487,7 +487,7 @@ export default function ScrapeWorkspace() {
             const skippedCount = Number(stats?.duplicateCount || 0);
             const skippedInfo = skippedCount > 0 ? ` ${skippedCount} duplicate${skippedCount === 1 ? '' : 's'} skipped.` : '';
             const tavilyCalls = stats?.queryRuns?.length || stats?.targetEffort?.queryExecutions || stats?.rounds || 0;
-            const brightDataCalls = (stats?.brightData?.searchAttempts || 0) + 
+            const brightDataCalls = (stats?.brightData?.searchAttempted || 0) + 
                                     (stats?.brightData?.profileScrapesAttempted || 0) + 
                                     (stats?.brightData?.companyScrapesAttempted || 0) + 
                                     (stats?.brightData?.batchScrapesAttempted || 0) + 
@@ -731,12 +731,7 @@ export default function ScrapeWorkspace() {
       : cleanInput.includes('linkedin.com')
         ? { contactDetails: { linkedinUrl: cleanInput } }
         : { fullName: cleanInput };
-    const existingKeys = new Set<string>();
-    for (const lead of leads) {
-      buildProfileDedupeKeys(lead.profile || lead).forEach(k => existingKeys.add(k));
-    }
-    return hasDuplicateProfile(candidate, existingKeys);
-  };
+    return hasDuplicateLead(candidate, leads);  };
 
   const handleUrlScrape = async (e: React.FormEvent) => {
     e.preventDefault();

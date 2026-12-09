@@ -48,6 +48,6 @@ Native tools are strictly superior for execution, environment inspection, and st
 
 ## 3. Execution Rules
 
-- **Prohibit `npx` and `tsx` invocations**: NEVER invoke commands using `npx` or `tsx` (including `.\node_modules\.bin\tsx.cmd` or npm scripts wrapping `tsx`). Run Node directly (`node --experimental-strip-types`) or bundle with esbuild (`node ./node_modules/esbuild/bin/esbuild`).
+- **Prohibit ad-hoc `npx` and `tsx` invocations**: NEVER invoke `npx` or `tsx` directly (including `.\node_modules\.bin\tsx.cmd`). Running the repository's own `npm test` / `npm run test:*` scripts IS permitted and is the only supported way to execute the suite, because every one of those scripts wraps `tsx --test`. `node --experimental-strip-types` cannot run the suite: first-party sources import with `.js` specifiers (e.g. `server/leadSearch/prospectContract.js`), which Node resolves to a non-existent `.js` file and fails with `ERR_MODULE_NOT_FOUND`. For one-off scripts, run Node directly (`node --experimental-strip-types`) or bundle with esbuild (`node ./node_modules/esbuild/bin/esbuild`).
 - **UTF-8 ASCII Hygiene**: Maintain strict ASCII-only code hygiene (`codePoint <= 127`).
 - **Mandatory Temporary File Cleanup**: Always remove temporary investigation scripts, scratch dumps, and build caches before concluding tasks.

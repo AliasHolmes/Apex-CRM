@@ -27,9 +27,6 @@ export type SessionEvidenceMeta = {
   corroborated?: boolean;
 };
 
-const normalizeDedupeValue = (value?: string) =>
-  (value || "").trim().toLowerCase();
-
 export function boundedNumber(
   value: unknown,
   fallback: number,

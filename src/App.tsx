@@ -43,7 +43,7 @@ import {
   type DashboardTab,
 } from './lib/navigation';
 import { DEFAULT_MANUAL_INDUSTRY, MANUAL_PROSPECT_INDUSTRIES } from './lib/ui';
-import { buildProfileDedupeKeys } from './utils/leadDedupe';
+import { hasDuplicateLead } from './utils/leadDedupe';
 import { predictiveScoreFromComposite, scoreLeadDeterministically } from './utils/leadScore';
 
 // Large workspaces load only when the user opens their tab.
@@ -331,22 +331,16 @@ function Dashboard() {
     if (!fullName || isSavingManualLead) return;
 
     const companyName = manualCompany.trim() || 'Independent';
-    const candidateKeys = buildProfileDedupeKeys({
+    const candidateProfile = {
       fullName,
       currentCompany: companyName,
       contactDetails: {
         email: manualEmail,
         linkedinUrl: manualUrl,
       },
-    });
+    };
 
-    const duplicateLead = leads.find(lead => {
-      const leadKeys = buildProfileDedupeKeys(lead.profile || lead);
-      for (const k of candidateKeys) {
-        if (leadKeys.has(k)) return true;
-      }
-      return false;
-    });
+    const duplicateLead = leads.find(lead => hasDuplicateLead(candidateProfile, [lead]));
 
     if (duplicateLead) {
       triggerToast(`${duplicateLead.profile.fullName} is already in Prospects.`, 'info');

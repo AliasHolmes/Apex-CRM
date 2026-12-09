@@ -12,8 +12,8 @@ Generated: 2026-11-04 - Scope: all first-party code under `src/`, `server/`, `sc
 > model-aware cost/token accounting with Schema v30 (Section 9.40), and the
 > 2026-11-25 codebase health & audit remediation pass (Section 9.42).
 > `tsc --noEmit` passes with 0 errors (verified 2026-11-25).
-> `npm test` on 2026-11-04: **1,385 pass / 0 fail**, exit 0 across all 208 suites (last full `tsx` run;
-> the suite now holds 210 `.test.ts` files. On 2026-11-27, Agent Brain, audit-batch2, brightdata-upgrade, grounded-write, and encoding hygiene tests passed **82/82**; on 2026-11-25, static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files excluding 6 `?t=` dynamic-import suites).
+> `npm test` on 2026-11-04: **1,385 pass / 0 fail**, exit 0 across all 208 suites present in that run (last full `tsx` run;
+> the suite on disk now holds 212 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts` (217 files in `test/`, run by `npm test`). On 2026-11-27, Agent Brain, audit-batch2, brightdata-upgrade, grounded-write, and encoding hygiene tests passed **82/82**; on 2026-11-25, static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files excluding 6 `?t=` dynamic-import suites).
 > Line counts are physical lines (blank lines included).
 > Re-measured 2026-11-26 against modified targets on `main` (Schema v30); see Sections 9.14, 9.35, 9.39, 9.40, 9.42, and 9.43.
 
@@ -33,7 +33,7 @@ Primary reference docs:
 
 - [`README.md`](../README.md) - product overview, architecture diagrams, API table
 - [`CONTEXT.md`](../CONTEXT.md) - domain glossary
-- [`docs/adr/0001`...`0022`](adr/) - twenty-two ADRs covering the engine, checkpointing, hardening,
+- [`docs/adr/0001`...`0023`](adr/) - twenty-three ADRs covering the engine, checkpointing, hardening,
   lean collection, deterministic pre-filtering, quality grounding, industry-agnostic dual concurrency,
   mining-feedback-driven bottleneck elimination, primary quad concurrency with micro-batching,
   dev-server HMR forced-reload containment, the Byesu primary (GPT-6.1)
@@ -64,7 +64,7 @@ carried forward in Section 9 below. Recover them from git history if the detail 
 | Server core (`server.ts`, `db.ts`, `routes/api.ts`, `services/`) | 18,493 lines (db 5,953 / llm 3,789 / api 2,879 / brightdata 3,526 / rest 2,346)                                                             |
 | REST routes                                                      | 42 (all under `/api`, also mounted at `/api/v1`)                           |
 | SQLite                                                           | 23 base tables + `leads_fts` (fts5) + `leads_fts_map`, schema **v30**, WAL                   |
-| Test suite                                                       | 215 files: 210 `.test.ts` + 1 `.eval.ts` (`queryIntelligence.eval.ts`) + 1 helper (`test/helpers/mockLlm.ts`) + 1 corpus module (`test/fixtures/prospectContractCorpus.ts`) + 2 `.json` replay fixtures; 36,151 lines; executes via `npm test` (`tsx`, last attested full run: 2026-11-04, 1,385 pass / 0 fail; 2026-11-26 Agent Brain / batch2 / grounded-write / encoding checks: 21/21 pass) |
+| Test suite                                                       | 217 files: 212 top-level `.test.ts` + 1 `.eval.ts` (`queryIntelligence.eval.ts`) + 1 helper (`test/helpers/mockLlm.ts`) + 1 corpus module (`test/fixtures/prospectContractCorpus.ts`) + 2 `.json` replay fixtures; 36,151 lines; executes via `npm test` (`tsx`, which now also runs `queryIntelligence.eval.ts`; last attested full run: 2026-11-04, 1,385 pass / 0 fail; 2026-11-26 Agent Brain / batch2 / grounded-write / encoding checks: 21/21 pass) |
 | Total first-party LOC                                            | ~102,400 TypeScript lines (359 TypeScript files, incl. tests)                                    |
 | Anchor                                                           | measured at working tree (Schema v30); updated 2026-11-26                                    |
 
@@ -154,7 +154,7 @@ src/                         App.tsx (tab shell + error boundaries) · context/ 
                              leadDedupe, leadScore)
                              Design tokens + light/dark theme live in index.css; public/ holds
                              theme-init.js (no-flash theme, CSP-safe), favicons, and the manifest
-test/                        215 files: 210 `.test.ts` + `queryIntelligence.eval.ts` + `test/helpers/mockLlm.ts` + `test/fixtures/prospectContractCorpus.ts` + 2 `.json` replay fixtures; 36,151 lines; runs via `npm test` (`tsx`, last attested full run: 2026-11-04, 1,385 pass / 0 fail)
+test/                        217 files: 212 top-level `.test.ts` + `queryIntelligence.eval.ts` + `test/helpers/mockLlm.ts` + `test/fixtures/prospectContractCorpus.ts` + 2 `.json` replay fixtures; 36,151 lines; runs via `npm test` (`tsx`, which now also runs `queryIntelligence.eval.ts`; last attested full run: 2026-11-04, 1,385 pass / 0 fail)
 scripts/dev.ts               spawns Vite + Express (148 lines)
 scripts/agent-brain.ts       CLI for the Agent Brain path (committed `10c384b`; `agent:mine` / `agent:verify`; §9.22 / §9.43) (197 lines)
 ```
@@ -287,8 +287,8 @@ invariants.
 
 ## 7. Test suite
 
-210 `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (215 files in `test/`, 36,151 lines as of 2026-11-26). Last attested full `tsx` run (2026-11-04):
-**1,385 pass / 0 fail**, exit 0 across all 208 suites; on 2026-11-25, targeted `verifiedBugfixes` + `compactJudgeGrounding` passed **18/18**, and static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files (the 15 bundler failures are strictly `?t=` dynamic-import suites and bundle-relative `replayGate` fixture lookups; the 6 `?t=` suites were excluded from static bundling). The 1,287/0, 1,370/0, and 1,381/0 figures below are historical and predate the current
+212 top-level `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (217 files in `test/`, 36,151 lines as of 2026-11-26; `npm test` runs the `.test.ts` files and the eval file). Last attested full `tsx` run (2026-11-04):
+**1,385 pass / 0 fail**, exit 0 across all 208 suites present in that run; on 2026-11-25, targeted `verifiedBugfixes` + `compactJudgeGrounding` passed **18/18**, and static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files (the 15 bundler failures are strictly `?t=` dynamic-import suites and bundle-relative `replayGate` fixture lookups; the 6 `?t=` suites were excluded from static bundling). The 1,287/0, 1,370/0, and 1,381/0 figures below are historical and predate the current
 suite. A
 historical baseline at `b60a6dc` was 1,064 unit/integration tests and 13 eval tests. Composition:
 
@@ -1073,7 +1073,7 @@ Comprehensive remediation and verification of 50 defects identified during the f
   - Allowed deep link drawer to close cleanly when CRM has 0 leads.
 - **Verification**:
   - Full TypeScript typecheck (`tsc --noEmit`): **PASSED (0 errors)** (verified 2026-11-11).
-  - The full test suite executes only via `npm test` (tsx with query-suffix import cache-busting) and cannot be executed by agent tooling; it contains **207 `.test.ts` files (212 entries total)**. The "102/102 tests passed" figure recorded during remediation is unattested — the last attested run is **1,385 pass / 0 fail on 2026-11-04** (§9.36). Treat current pass/fail counts as unknown until the suite is run.
+  - The full test suite executes only via `npm test` (tsx with query-suffix import cache-busting); `npm test` / `npm run test:*` are the sanctioned exception to the ad-hoc `npx` / `tsx` ban in `AGENTS.md`, so agent tooling can run the suite through those npm scripts. It contains **212 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts` (217 files in `test/` total, including 4 helper/fixture files)**. The "102/102 tests passed" figure recorded during remediation is unattested - the last attested run is **1,385 pass / 0 fail on 2026-11-04** (see Section 9.36). Treat current pass/fail counts as unknown until the suite is run.
 
 ### 9.38 Post-v28 Follow-up Remediation & Schema v29 (2026-11-11)
 
@@ -1183,6 +1183,20 @@ Upgraded `@brightdata/mcp` from `4.6.0` to `4.10.0` and closed the only lane tha
 - **Boot guardrail**: `validateEngineConfig()` now emits a warning when `BRIGHTDATA_DATASET_ENABLED="true"`, so a cash-billing opt-in is visible at startup.
 - **Hosted transport correction**: Probing `mcp.brightdata.com/mcp` showed that the hosted endpoint splits `tools` on literal commas (`tools=search_engine,scrape_batch` returns both) but not on `%2C`, which is what `URLSearchParams` produces. `connectHostedClient` therefore builds a raw query string with literal commas and sends the same effective allowlist as the local transport; the in-code dataset guard remains as a backstop.
 - **Verification**: `tsc --noEmit` reports 0 errors. Live local 4.10.0 `listTools()` with the allowlist returns exactly the 10 tools, the `scrape_as_markdown` alias resolves to `web_fetch`, an empty `TOOLS` exposes all 30, and live hosted discovery with the same literal-comma selector also returns exactly the 10 tools. New `test/brightdataCostGuard.test.ts` (7 tests) asserts zero `connect`/`callTool` calls when the dataset lane is disabled, restored behaviour on opt-in, the 10-tool allowlist, override narrowing, literal-comma hosted selectors, and cut-page continuation for both `web_fetch` and `scrape_batch`; `brightDataUpgrade` (61) + `brightdataProTransport` (1), `throughputUpgrade` (7), and `withheldCandidates` (11) pass after opting their dataset-specific cases into the new flag.
+
+### 9.45 Full-Stack Bug Audit Remediation, Schema v31 (2026-12-09)
+
+A whole-codebase audit (typecheck plus parallel read-only reviews of `server/db.ts` + routes, `server/services`, `server/leadSearch`, `src/`, and config/docs/tests) found and fixed one build blocker and a set of correctness defects. `tsc --noEmit` is clean and `npm test` reports **1,504 pass / 0 fail** across 213 suites.
+
+- **Build blocker (`server/leadSearch/sessionHelpers.ts`)**: `normalizeDedupeValue` was both imported from `src/utils/leadDedupe.js` and declared locally, so `tsc --noEmit` failed with TS2440 and `npm run build` (prebuild -> typecheck) could not succeed. The local declaration also normalized more weakly than the writer in `extractStage`, so evidence lookups missed. Removed; the shared helper is now the only implementation.
+- **Schema v31 (`server/db.ts`)**: `LATEST_SCHEMA_VERSION = 31`. Migration 31 recreates `leads_ai` / `leads_ad` / `leads_au` with the v21 guarded sweep (`AND NOT EXISTS (SELECT 1 FROM leads_fts_map WHERE id = old.id)`); migration 22 had recreated them unguarded, which restored the O(N) `leads_fts` scan on every lead DELETE / FTS-relevant UPDATE (`id` is UNINDEXED). `extractPromotedLeadColumns` now defaults `stage` to `SCRAPED` instead of the invalid `NEW`, and the per-session stage-log read is capped at 2,000 rows with a `truncated` flag.
+- **Lead-write integrity (`server/routes/api.ts`, `server/db.ts`)**: `POST /leads/bulk` now honours `requireExisting`, so a lead deleted elsewhere returns 409 `LEAD_NO_LONGER_EXISTS` instead of being silently re-created; `PATCH /leads/:id` writes `review_status_change` and `note` activities; `GET /api/leads` exposes a delete counter so delta hydration can detect deletions; `GET /api/search-logs` reports `existingCrmLeadsSkipped`; CSV export emits a UTF-8 BOM.
+- **LLM provider health (`server/services/llm.ts`)**: the half-open probe reservation is released when an attempt ends for any reason (abort and stall paths previously left it set, wedging the provider for the process lifetime); the starvation guard now waits out a pending rate-limit backoff instead of clearing it; the `response_format` blacklist requires a message that actually names JSON mode and expires after 30 minutes.
+- **Session resume (`server/leadSearch/discoveryEngine.ts`, `agentHarness.ts`, `agentToolRegistry.ts`, `server/routes/api.ts`)**: `post_finalist_judge` checkpoints resume at selection/persistence instead of re-running the paid collection loop; checkpoint candidate caps follow the session ceiling instead of a fixed 240; planner history (`seenQueryTexts`, `generatedQueries`) is restored on resume; agent-harness checkpoints resume through the harness runner instead of throwing in the discovery path.
+- **Pipeline correctness**: `judgeStage` compares `queryAlignment` against the real `contradicts` value, `selectStage` reads the flat `verbatimEvidenceQuote`, and the opt-in safety net (`ENABLE_UNVERIFIED_SAFETY_NET_PROMOTION`, default off) now has a call site.
+- **Bright Data (`server/services/brightdata.ts`)**: a default state-event listener replaces the never-registered one, empty-body recovery forwards the abort signal, profile polling shares one deadline and is cancellable, and a 429 now marks the active token as rate-limited.
+- **Frontend**: the trace stage filter is derived from the `MiningPhase` union, CSV firmographic columns read `profile.companyAttribution`, the Bright Data call counter reads `searchAttempted`, `sanitizeLeads` preserves unknown `contactDetails` keys, and the client duplicate decision mirrors the server identity rule (including the B23 exemption).
+- **Tooling/docs**: `tsconfig.json` gained an explicit `include`/`exclude` (277 generated `dist/` files left the typecheck program), duplicate `test:all` / `lint` aliases were removed, `npm test` now includes `test/queryIntelligence.eval.ts`, `AGENTS.md` permits the repository's own `tsx`-backed test scripts, `HOST` and the Bright Data prefix conventions are documented, and `.tmp-asm-patch/` is gitignored.
 
 ## 10. Recommended next actions
 

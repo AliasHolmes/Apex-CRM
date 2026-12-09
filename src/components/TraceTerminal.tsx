@@ -32,7 +32,7 @@ import {
 } from '@/components/ui/sheet';
 import { PipelineFunnelInspector } from './PipelineFunnelInspector';
 import { toSafeHttpUrl } from '@/lib/safeUrl';
-import type { MiningTraceEvent, MiningTraceSummary, ProviderSummary } from '@/types';
+import type { MiningPhase, MiningTraceEvent, MiningTraceSummary, ProviderSummary } from '@/types';
 
 export const formatDuration = (ms?: number) => {
   if (ms === undefined || ms === null || isNaN(ms) || ms < 0) return '0s';
@@ -58,6 +58,25 @@ function resolveEventProvider(ev: MiningTraceEvent): string {
     (ev.llm ? 'llm' : ev.tavily ? 'tavily' : ev.brightData ? 'brightdata' : 'system')
   );
 }
+
+const MINING_PHASE_FILTERS: Record<MiningPhase, string> = {
+  session: 'session',
+  strategy: 'strategy',
+  search: 'search',
+  candidate_processing: 'candidate_processing',
+  candidate_auditor: 'candidate_auditor',
+  extraction: 'extraction',
+  filtering: 'filtering',
+  lead_explainer: 'lead_explainer',
+  enrichment: 'enrichment',
+  persistence: 'persistence',
+  fusion: 'fusion',
+  company_attribution: 'company_attribution',
+  selection: 'selection',
+  verification: 'verification',
+};
+
+const STAGE_FILTER_OPTIONS: readonly string[] = ['all', ...Object.keys(MINING_PHASE_FILTERS)];
 
 export function useSessionDuration({
   startedAt,
@@ -512,7 +531,7 @@ export const TraceSummaryViewer = ({
         {/* Filter Controls */}
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted-foreground font-semibold text-xs uppercase">Stage:</span>
-          {['all', 'plan', 'search', 'fusion', 'extraction', 'verification', 'enrichment', 'judging', 'selection', 'persistence'].map((stg) => (
+          {STAGE_FILTER_OPTIONS.map((stg) => (
             <button
               key={stg}
               type="button"

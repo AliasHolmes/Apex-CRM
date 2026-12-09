@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { Lead, LeadStage, LEAD_STAGES, LinkedInProfile, NextAction, QualifiedLeadProfile, ReviewStatus } from '../types';
 import { normalizeServerScore, predictiveScoreFromComposite, scoreLeadDeterministically } from '../utils/leadScore';
-import { buildProfileDedupeKeys, hasDuplicateProfile } from '../utils/leadDedupe';
+import { hasDuplicateLead } from '../utils/leadDedupe';
 import { preferNewerCanonical, rebaseLeadChanges } from '@/lib/leadMutations';
 import { ConflictDialog } from '@/components/ConflictDialog';
 import { useToastDispatch } from './ToastContext';
@@ -105,6 +105,11 @@ let lastStatsResponse: LeadContextStats | null = null;
 // the full lead table (measured: ~24MB / ~0.5s freeze per rehydrate at 2.8k leads).
 let hydratedLeadsById: Map<string, Lead> | null = null;
 let hydratedHighWater = '';
+// Server-side count of lead-row deletions. The delta query (`updated_at > high-water`) can
+// never return a deleted row, and the id-count fallback only catches net changes, so a
+// delete plus an insert inside one window left a phantom row. A moved delete counter forces
+// an authoritative full refetch; ordinary edits keep the cheap delta response.
+let hydratedDeleteCounter: number | null = null;
 
 function invalidateClientLeadsCache(): void {
   lastLeadsEtag = null;
@@ -113,6 +118,7 @@ function invalidateClientLeadsCache(): void {
   lastStatsResponse = null;
   hydratedLeadsById = null;
   hydratedHighWater = '';
+  hydratedDeleteCounter = null;
 }
 
 function leadIdentity(lead: Lead): string {
@@ -178,6 +184,18 @@ async function loadLeadsFromSqliteBackend(): Promise<StoredLeadsResponse> {
   // ETag/response pair untouched (the ETag already covers the updatedSince param).
   if (data.delta === true && hydratedLeadsById) {
     const serverTotal = Number(data.total);
+    const serverDeleteCounter =
+      typeof data.deleteCounter === 'number' && Number.isFinite(data.deleteCounter)
+        ? data.deleteCounter
+        : null;
+    if (
+      serverDeleteCounter !== null &&
+      hydratedDeleteCounter !== null &&
+      serverDeleteCounter !== hydratedDeleteCounter
+    ) {
+      invalidateClientLeadsCache();
+      return loadLeadsFromSqliteBackend();
+    }
     // Deletions are invisible to an `updated_at > high-water` delta, and a changed row may
     // already exist in the map. Counting "map size + changed rows" therefore hid every
     // deletion whenever at least as many rows had been updated. Compute the post-merge map
@@ -220,6 +238,9 @@ async function loadLeadsFromSqliteBackend(): Promise<StoredLeadsResponse> {
   }
   const fullHighWater = String(data.latestUpdatedAt || '');
   if (fullHighWater) hydratedHighWater = fullHighWater;
+  if (typeof data.deleteCounter === 'number' && Number.isFinite(data.deleteCounter)) {
+    hydratedDeleteCounter = data.deleteCounter;
+  }
   if (etag) {
     lastLeadsEtag = etag;
     lastLeadsResponse = result;
@@ -318,6 +339,8 @@ function sanitizeLeads(loadedLeads: unknown[]): Lead[] {
       industry: rawProfile.industry || raw.industry || '',
       summary: rawProfile.summary || raw.summary || '',
       contactDetails: {
+        ...(typeof raw.contactDetails === 'object' && raw.contactDetails ? raw.contactDetails : {}),
+        ...(typeof rawProfile.contactDetails === 'object' && rawProfile.contactDetails ? rawProfile.contactDetails : {}),
         email: rawProfile.contactDetails?.email || raw.contactDetails?.email || raw.email || undefined,
         phone: rawProfile.contactDetails?.phone || raw.contactDetails?.phone || raw.phone || undefined,
         linkedinUrl: rawProfile.contactDetails?.linkedinUrl || raw.contactDetails?.linkedinUrl || raw.linkedinUrl || undefined,
@@ -771,9 +794,9 @@ export function LeadProvider({ children }: { children: ReactNode }) {
   const handleLeadAdded = useCallback(async (profile: LinkedInProfile): Promise<{ added: boolean }> => {
     let newLead: Lead | null = null;
     saveLeadsToStorage(currentLeads => {
-      const existingKeys = new Set<string>();
-      currentLeads.forEach(lead => buildProfileDedupeKeys(lead.profile).forEach(key => existingKeys.add(key)));
-      const isDup = hasDuplicateProfile(profile, existingKeys);
+      // Mirrors the server's persisted-identity rule so the pre-filter agrees with what
+      // POST /leads/bulk will decide (see hasDuplicateLead).
+      const isDup = hasDuplicateLead(profile, currentLeads);
 
       if (isDup) {
         console.warn("Skipped writing duplicate lead to CRM:", profile.fullName);
@@ -838,13 +861,14 @@ export function LeadProvider({ children }: { children: ReactNode }) {
     let skippedCount = profiles.length;
 
     saveLeadsToStorage(currentLeads => {
-      const existingKeys = new Set<string>();
-      currentLeads.forEach(l => buildProfileDedupeKeys(l.profile).forEach(key => existingKeys.add(key)));
+      // Mirrors the server's sequential batch semantics: an accepted item becomes a
+      // duplicate candidate for the items after it.
+      const seenLeads: any[] = [...currentLeads];
 
       const uniqueItems = profiles.filter(item => {
         const profile = ('profile' in item) ? item.profile : item;
-        if (hasDuplicateProfile(profile, existingKeys)) return false;
-        buildProfileDedupeKeys(profile).forEach(key => existingKeys.add(key));
+        if (hasDuplicateLead(profile, seenLeads)) return false;
+        seenLeads.push(profile);
         return true;
       });
 

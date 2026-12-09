@@ -963,6 +963,12 @@ export async function executeDiscoverySession(
     });
     let rerankPoolTarget = collectionCapacity.rerankPoolTarget;
     let maxRounds = collectionCapacity.maxRounds;
+    // Candidate cap for every checkpoint this session writes. Bounded by the session's own
+    // recovery ceiling (never below the previous fixed 240) so a resume cannot silently drop
+    // accepted/qualified leads - or leave them without evidence - that the collection loop
+    // was allowed to accumulate. db.ts sheds diagnostics and bulky per-lead fields before
+    // persisting, so an oversized checkpoint is compacted rather than truncated.
+    const checkpointCandidateCap = Math.max(240, collectionCapacity.candidateCeiling);
     // Ceiling for the in-loop budget extension below.
     // If LEAD_SEARCH_MAX_ROUNDS_EXTENDED_CEILING is set, respect it.
     // Otherwise allow up to +2 dynamic rounds beyond collectionCapacity.maxRounds (clamped to 10)
@@ -1306,8 +1312,23 @@ export async function executeDiscoverySession(
           if (restoredKeys.has(key)) continue;
           restoredKeys.add(key);
           stats.queryRuns.push(run);
-          if (run.query) seenQueryTexts.add(run.query);
+          // Store the same normalised key the planner compares against
+          // (plan.executableQuery.toLowerCase().trim()), so an already-executed query is
+          // recognised as seen after a resume instead of being searched again.
+          if (run.query) seenQueryTexts.add(String(run.query).toLowerCase().trim());
         }
+      }
+      // Restore planner history from the already-restored runs so near-duplicate signature
+      // suppression, explored-metro state, the strategist's previous-query list and the
+      // saturated-geo check survive a resume. Derived rather than checkpointed because
+      // stats.queryRuns already carries every executed query text.
+      const restoredQueryKeys = new Set<string>();
+      for (const run of stats.queryRuns) {
+        if (!run.query) continue;
+        const queryKey = run.query.toLowerCase().trim();
+        if (!queryKey || restoredQueryKeys.has(queryKey)) continue;
+        restoredQueryKeys.add(queryKey);
+        generatedQueries.push(run.query);
       }
       // Replace (not merge) counters so a re-saved checkpoint at the same
       // boundary cannot double rejection/failure tallies.
@@ -1415,7 +1436,15 @@ export async function executeDiscoverySession(
     }
 
     const isResumingAtJudging = options.initialCheckpoint?.stage === "judge";
-    const skipCollection = isResumingAtJudging;
+    // A post_finalist_judge checkpoint is written only after collection AND finalist judging
+    // have both finished, so resuming it must not re-enter the paid discovery loop (plan,
+    // retrieve, extract, verify, enrich, judge). The candidate guard keeps a degenerate
+    // zero-qualified post_finalist_judge checkpoint on the collection path, where it can
+    // still recover by re-collecting instead of failing the empty-pool guard below.
+    const isResumingAfterJudging =
+      options.initialCheckpoint?.stage === "post_finalist_judge" &&
+      (acceptedLeads.length > 0 || qualifiedLeads.length > 0);
+    const skipCollection = isResumingAtJudging || isResumingAfterJudging;
     const initialRound =
       options.initialCheckpoint?.round &&
       options.initialCheckpoint.stage === "enrich"
@@ -1546,7 +1575,7 @@ export async function executeDiscoverySession(
         // Commit queries from the accepted plan to seenQueryTexts and generatedQueries
         if (Array.isArray(planResult.proposedQueries)) {
           for (const q of planResult.proposedQueries) {
-            const key = q.toLowerCase();
+            const key = q.toLowerCase().trim();
             seenQueryTexts.add(key);
             generatedQueries.push(q);
           }
@@ -1896,7 +1925,7 @@ export async function executeDiscoverySession(
               for (let rIdx = 0; rIdx < baseRoles.length; rIdx++) {
                 const role = baseRoles[(pass - 1 + rIdx) % baseRoles.length];
                 const q = `${verticalTerm} ${role} ${loc}`.replace(/\s+/g, " ").trim();
-                const key = q.toLowerCase();
+                const key = q.toLowerCase().trim();
                 if (!seenQueryTexts.has(key)) {
                   replenishQuery = q;
                   chosenLoc = loc;
@@ -2593,8 +2622,8 @@ export async function executeDiscoverySession(
           searchSpec,
           requestContext: checkpointRequestContext,
           queryRuns: stats.queryRuns,
-          acceptedLeads: acceptedLeads.slice(0, 240),
-          qualifiedLeads: qualifiedLeads.slice(0, 240),
+          acceptedLeads: acceptedLeads.slice(0, checkpointCandidateCap),
+          qualifiedLeads: qualifiedLeads.slice(0, checkpointCandidateCap),
           finalLeads: [],
           rejectionCounts: stats.rejectionReasons,
           failureCounts: brightDataStats.failureReasons,
@@ -2604,7 +2633,8 @@ export async function executeDiscoverySession(
           roundHistory: roundHistory.slice(-10),
           evidenceByUrl: buildCheckpointEvidence(
             evidenceByUrl,
-            acceptedLeads.slice(0, 240),
+            acceptedLeads.slice(0, checkpointCandidateCap),
+            checkpointCandidateCap,
           ),
           leadQueryRunMap: leadQueryRuns.toJSON(),
           debugLogsTail: debugLogs.slice(-25),
@@ -2959,8 +2989,8 @@ export async function executeDiscoverySession(
       searchSpec,
       requestContext: checkpointRequestContext,
       queryRuns: stats.queryRuns,
-      acceptedLeads: acceptedLeads.slice(0, 240),
-      qualifiedLeads: qualifiedLeads.slice(0, 240),
+      acceptedLeads: acceptedLeads.slice(0, checkpointCandidateCap),
+      qualifiedLeads: qualifiedLeads.slice(0, checkpointCandidateCap),
       finalLeads: [],
       rejectionCounts: stats.rejectionReasons,
       failureCounts: brightDataStats.failureReasons,
@@ -2970,7 +3000,8 @@ export async function executeDiscoverySession(
       roundHistory: roundHistory.slice(-10),
       evidenceByUrl: buildCheckpointEvidence(
         evidenceByUrl,
-        acceptedLeads.slice(0, 240),
+        acceptedLeads.slice(0, checkpointCandidateCap),
+        checkpointCandidateCap,
       ),
       leadQueryRunMap: leadQueryRuns.toJSON(),
       debugLogsTail: debugLogs.slice(-25),
@@ -3059,9 +3090,9 @@ export async function executeDiscoverySession(
       searchSpec,
       requestContext: checkpointRequestContext,
       queryRuns: stats.queryRuns,
-      acceptedLeads: qualifiedLeads.slice(0, 240),
-      qualifiedLeads: qualifiedLeads.slice(0, 240),
-      disqualifiedCandidates: disqualifiedCandidates.slice(0, 240),
+      acceptedLeads: qualifiedLeads.slice(0, checkpointCandidateCap),
+      qualifiedLeads: qualifiedLeads.slice(0, checkpointCandidateCap),
+      disqualifiedCandidates: disqualifiedCandidates.slice(0, checkpointCandidateCap),
       finalLeads: [],
       rejectionCounts: stats.rejectionReasons,
       failureCounts: brightDataStats.failureReasons,
@@ -3071,7 +3102,8 @@ export async function executeDiscoverySession(
       roundHistory: roundHistory.slice(-10),
       evidenceByUrl: buildCheckpointEvidence(
         evidenceByUrl,
-        qualifiedLeads.slice(0, 240),
+        qualifiedLeads.slice(0, checkpointCandidateCap),
+        checkpointCandidateCap,
       ),
       leadQueryRunMap: leadQueryRuns.toJSON(),
       debugLogsTail: debugLogs.slice(-25),

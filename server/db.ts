@@ -31,7 +31,7 @@ if (!process.env.NODE_TEST_CONTEXT) {
 }
 
 const DEFAULT_DATA_DIR = path.join(process.cwd(), ".apex-data");
-export const LATEST_SCHEMA_VERSION = 30;
+export const LATEST_SCHEMA_VERSION = 31;
 
 /**
  * Test isolation. `node --test` (and `tsx --test`) sets NODE_TEST_CONTEXT in each test
@@ -221,7 +221,7 @@ export function extractPromotedLeadColumns(storedLead: Record<string, any>) {
   const stage =
     typeof storedLead.stage === "string" && storedLead.stage.trim()
       ? storedLead.stage.trim()
-      : "NEW";
+      : "SCRAPED";
   const reviewStatus =
     typeof storedLead.reviewStatus === "string" &&
     storedLead.reviewStatus.trim()
@@ -1451,6 +1451,89 @@ function runMigrations(db: DatabaseSync) {
       );
     }
 
+    if (currentVersion < 31) {
+      // v22 recreated the FTS triggers with an UNGUARDED `DELETE FROM leads_fts WHERE id =
+      // old.id` sweep inside leads_ad / leads_au. `id` is UNINDEXED in the fts5 table and is
+      // not the fts5 rowid, so that sweep full-scans the whole index on every lead
+      // UPDATE/DELETE - the O(N) cost the v21 note above documents (500 updates against 20k
+      // leads: 13.3s vs 16ms). Databases already at version >= 22 kept those slow bodies, so
+      // re-create the three triggers here with the v21 guarded sweep while keeping the v22
+      // insert/map semantics.
+      const ftsTableV31 = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'leads_fts'",
+        )
+        .get();
+      if (ftsTableV31) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS leads_fts_map (
+            id TEXT PRIMARY KEY,
+            fts_rowid INTEGER NOT NULL
+          );
+
+          DROP TRIGGER IF EXISTS leads_ai;
+          DROP TRIGGER IF EXISTS leads_ad;
+          DROP TRIGGER IF EXISTS leads_au;
+
+          CREATE TRIGGER leads_ai AFTER INSERT ON leads BEGIN
+            INSERT INTO leads_fts(id, full_name, company, title, email, notes, tags)
+            VALUES (
+              new.id,
+              COALESCE(new.full_name, ''),
+              COALESCE(new.company, ''),
+              COALESCE(new.title, ''),
+              COALESCE(new.email, ''),
+              COALESCE(json_extract(new.payload, '$.notes'), ''),
+              COALESCE(json_extract(new.payload, '$.tags'), '')
+            );
+            INSERT INTO leads_fts_map(id, fts_rowid)
+              VALUES (new.id, last_insert_rowid())
+            ON CONFLICT(id) DO UPDATE SET fts_rowid = excluded.fts_rowid;
+          END;
+
+          CREATE TRIGGER leads_ad AFTER DELETE ON leads BEGIN
+            DELETE FROM leads_fts
+              WHERE rowid = (SELECT fts_rowid FROM leads_fts_map WHERE id = old.id);
+            -- Guarded sweep (v21): only rows without a map entry are deleted by id, so the
+            -- normal (mapped) case never pays the UNINDEXED full scan.
+            DELETE FROM leads_fts
+              WHERE id = old.id
+                AND NOT EXISTS (SELECT 1 FROM leads_fts_map WHERE id = old.id);
+            DELETE FROM leads_fts_map WHERE id = old.id;
+          END;
+
+          CREATE TRIGGER leads_au AFTER UPDATE ON leads
+          WHEN new.full_name IS NOT old.full_name
+            OR new.company IS NOT old.company
+            OR new.title IS NOT old.title
+            OR new.email IS NOT old.email
+            OR COALESCE(json_extract(new.payload, '$.notes'), '') IS NOT COALESCE(json_extract(old.payload, '$.notes'), '')
+            OR COALESCE(json_extract(new.payload, '$.tags'), '') IS NOT COALESCE(json_extract(old.payload, '$.tags'), '')
+          BEGIN
+            DELETE FROM leads_fts
+              WHERE rowid = (SELECT fts_rowid FROM leads_fts_map WHERE id = old.id);
+            -- Guarded sweep (v21): rows predating the map only.
+            DELETE FROM leads_fts
+              WHERE id = old.id
+                AND NOT EXISTS (SELECT 1 FROM leads_fts_map WHERE id = old.id);
+            INSERT INTO leads_fts(id, full_name, company, title, email, notes, tags)
+            VALUES (
+              new.id,
+              COALESCE(new.full_name, ''),
+              COALESCE(new.company, ''),
+              COALESCE(new.title, ''),
+              COALESCE(new.email, ''),
+              COALESCE(json_extract(new.payload, '$.notes'), ''),
+              COALESCE(json_extract(new.payload, '$.tags'), '')
+            );
+            INSERT INTO leads_fts_map(id, fts_rowid)
+              VALUES (new.id, last_insert_rowid())
+            ON CONFLICT(id) DO UPDATE SET fts_rowid = excluded.fts_rowid;
+          END;
+        `);
+      }
+    }
+
     db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {
@@ -2012,6 +2095,7 @@ export type LeadsStats = {
 let cachedLeadsStats: LeadsStats | null = null;
 let cachedLeadsStatsExpiresAt = 0;
 let dbMutationCounter = 0;
+let dbDeleteCounter = 0;
 let cachedExistingIdentityKeys: Set<string> | null = null;
 let cachedIdentityKeysMutationCounter = -1;
 
@@ -2028,6 +2112,22 @@ export function invalidateLeadsStatsCache() {
 
 export function getLeadsDbMutationCounter(): number {
   return dbMutationCounter;
+}
+
+/**
+ * Monotonic count of lead-row deletions (single delete, bulk delete, merge duplicate, full
+ * replace). The client delta path queries `updated_at > ?`, which can never return a deleted
+ * row, so it compares this counter to decide when a full refetch is required. Unlike
+ * getLeadsDbMutationCounter it does not move on upserts, so ordinary edits keep the cheap
+ * delta response.
+ */
+export function getLeadsDeleteCounter(): number {
+  return dbDeleteCounter;
+}
+
+/** Record that lead rows were removed so delta hydration can detect the deletion. */
+export function bumpLeadsDeleteCounter(): void {
+  dbDeleteCounter++;
 }
 
 export function getLeadsETag(queryParams?: Record<string, any>): string {
@@ -2225,6 +2325,7 @@ export function replaceStoredLeads(leads: Record<string, any>[]) {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare("DELETE FROM leads").run();
+    bumpLeadsDeleteCounter();
     db.prepare("DELETE FROM lead_identities").run();
     db.prepare("DELETE FROM lead_identity_conflicts").run();
     db.prepare("DELETE FROM lead_activities").run();
@@ -2715,6 +2816,7 @@ export function deleteLeadInExistingTransaction(
     db,
     "DELETE FROM leads WHERE id = ?",
   ).run(id);
+  bumpLeadsDeleteCounter();
 }
 
 export function deleteLead(id: string) {
@@ -4072,15 +4174,38 @@ export function insertLlmStageLog(entry: LlmStageLogEntry) {
   }
 }
 
+/**
+ * Per-session stage logs are embedded whole in the token-stats payload, so an unbounded
+ * read made a long run serialise thousands of rows into one response. Cap the per-session
+ * branch (the unfiltered branch is already capped at 500) and report whether rows were
+ * dropped so callers can tell the client.
+ */
+const PER_SESSION_STAGE_LOG_LIMIT = 2000;
+
+function readLlmStageLogsPage(searchLogId: string): {
+  logs: LlmStageLogEntry[];
+  truncated: boolean;
+} {
+  const db = getLeadsDb();
+  // One extra row tells us whether the cap actually dropped anything.
+  const rows = db
+    .prepare(
+      "SELECT * FROM llm_stage_logs WHERE search_log_id = ? ORDER BY created_at ASC LIMIT ?",
+    )
+    .all(searchLogId, PER_SESSION_STAGE_LOG_LIMIT + 1) as any[];
+  const truncated = rows.length > PER_SESSION_STAGE_LOG_LIMIT;
+  return {
+    logs: (
+      truncated ? rows.slice(0, PER_SESSION_STAGE_LOG_LIMIT) : rows
+    ).map(mapLlmStageLogRow),
+    truncated,
+  };
+}
+
 export function readLlmStageLogs(searchLogId?: string): LlmStageLogEntry[] {
   const db = getLeadsDb();
   if (searchLogId) {
-    const rows = db
-      .prepare(
-        "SELECT * FROM llm_stage_logs WHERE search_log_id = ? ORDER BY created_at ASC",
-      )
-      .all(searchLogId) as any[];
-    return rows.map(mapLlmStageLogRow);
+    return readLlmStageLogsPage(searchLogId).logs;
   }
   const rows = db
     .prepare("SELECT * FROM llm_stage_logs ORDER BY created_at DESC LIMIT 500")
@@ -4135,10 +4260,12 @@ export type MiningSessionTokenStats = {
     }
   >;
   logs: LlmStageLogEntry[];
+  /** True when the per-session log read hit PER_SESSION_STAGE_LOG_LIMIT and dropped rows. */
+  truncated: boolean;
 };
 
 export function readMiningSessionTokenStats(sessionId: string): MiningSessionTokenStats {
-  const logs = readLlmStageLogs(sessionId);
+  const { logs, truncated } = readLlmStageLogsPage(sessionId);
   let totalInput = 0;
   let totalOutput = 0;
   let totalLatency = 0;
@@ -4201,6 +4328,7 @@ export function readMiningSessionTokenStats(sessionId: string): MiningSessionTok
     stages,
     models,
     logs,
+    truncated,
   };
 }
 
@@ -5024,6 +5152,8 @@ export function readResumableMiningSessions(): MiningSessionRecord[] {
              json_extract(checkpoint_json, '$.round') AS cp_round,
              json_extract(checkpoint_json, '$.stage') AS cp_stage,
              COALESCE(json_array_length(checkpoint_json, '$.acceptedLeads'), 0) AS cp_accepted_count,
+             json_extract(checkpoint_json, '$.agentHarnessState.stage') AS cp_harness_stage,
+             COALESCE(json_array_length(checkpoint_json, '$.agentHarnessState.persistedIds'), 0) AS cp_harness_persisted_count,
              json_extract(checkpoint_json, '$.updatedAt') AS cp_updated_at
       FROM mining_sessions
       WHERE status IN ('interrupted', 'error', 'cancelled') AND checkpoint_json IS NOT NULL
@@ -5034,10 +5164,17 @@ export function readResumableMiningSessions(): MiningSessionRecord[] {
     .all() as any[];
   return rows.map((row) => {
     const record = toMiningSessionRecord(row);
+    // Agent-harness checkpoints keep their progress under `agentHarnessState` (no top-level
+    // stage / acceptedLeads), so without this they were listed with a bogus "enrich" stage and
+    // "0 leads saved".
+    const isHarnessCheckpoint =
+      row.cp_harness_stage !== null && row.cp_harness_stage !== undefined;
     record.checkpoint = {
       round: Number(row.cp_round || 1),
-      stage: row.cp_stage || "enrich",
-      acceptedLeadsCount: Number(row.cp_accepted_count || 0),
+      stage: row.cp_stage || (isHarnessCheckpoint ? "agent_harness" : "enrich"),
+      acceptedLeadsCount: Number(
+        row.cp_accepted_count || row.cp_harness_persisted_count || 0,
+      ),
       updatedAt: row.cp_updated_at || row.updated_at,
     } as any;
     return record;
@@ -5532,6 +5669,7 @@ export type LeadActivityType =
   | "enrichment"
   | "import"
   | "merge"
+  | "review_status_change"
   | "ungrounded_write_demotion";
 
 export type LeadActivityRecord = {

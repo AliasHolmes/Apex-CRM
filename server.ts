@@ -48,6 +48,16 @@ const isHosted = isHostedEnvironment(process.env);
 const PORT = cliArgs.port ?? (Number(process.env.PORT) || 3000);
 const HOST = cliArgs.host ?? process.env.HOST ?? (isHosted ? "0.0.0.0" : "127.0.0.1");
 const hostAllowlist = isHosted ? getConfiguredHostAllowlist(process.env) : [];
+
+/**
+ * True for wildcard bind addresses. The listener accepts non-loopback connections on these,
+ * but isAllowedHost compares the request hostname against the literal wildcard value, so
+ * without an allowlist every non-loopback request is rejected with 400.
+ */
+function isWildcardBindHost(host: string): boolean {
+  const normalized = (host || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return normalized === "0.0.0.0" || normalized === "::" || normalized === "::0";
+}
 const isProduction =
   process.env.NODE_ENV === "production" ||
   process.argv.includes("--production");
@@ -339,6 +349,15 @@ async function startServer() {
     console.log(
       `Server launched at http://${HOST}:${PORT} in ${isProduction ? "production" : "development"} mode.`,
     );
+    if (isWildcardBindHost(HOST) && hostAllowlist.length === 0) {
+      console.warn(
+        `[Host] WARNING: HOST=${HOST} is a wildcard bind and no host allowlist is configured ` +
+          "(APP_URL, ALLOWED_HOSTS, ALLOWED_ORIGINS). The listener accepts non-loopback " +
+          "connections, but the DNS-rebinding guard compares each request Host header against " +
+          "the literal wildcard value, so every non-loopback request is rejected with HTTP 400 " +
+          "until an allowlist or APP_URL is set.",
+      );
+    }
   });
 
   server.on("error", (error) => {

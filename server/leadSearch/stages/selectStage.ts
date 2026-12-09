@@ -68,7 +68,7 @@ export function hasPlausibleIntentEvidence(lead: Record<string, any>): boolean {
     lead.currentTitle,
     lead.profile?.headline,
     lead.evidence?.evidenceBlock,
-    lead.companyAttribution?.result?.evidenceQuote,
+    lead.companyAttribution?.verbatimEvidenceQuote,
     ...(Array.isArray(lead.evidence?.snippets) ? lead.evidence.snippets : []),
   ]
     .filter(Boolean)

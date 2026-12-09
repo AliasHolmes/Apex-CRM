@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   buildProfileDedupeKeys,
   canonicalLinkedInIdentity,
+  hasDuplicateLead,
   hasDuplicateProfile,
   checkHandleNameMismatch,
   isValidLinkedInHandle,
@@ -85,6 +86,51 @@ test('buildProfileDedupeKeys extracts keys from both nested profile wrappers and
   assert.equal(hasDuplicateProfile(flatLead, nestedKeys), true);
   assert.equal(hasDuplicateProfile(nestedLead, flatKeys), true);
   assert.equal(hasDuplicateProfile(directPropsLead, nestedKeys), true);
+});
+
+test('hasDuplicateLead mirrors the server identity rule, B23 exemption included', () => {
+  const storedWithLinkedIn = {
+    fullName: 'Jane Doe',
+    currentCompany: 'Acme, Inc.',
+    contactDetails: { linkedinUrl: 'https://linkedin.com/in/jane-doe-one' },
+  };
+
+  // Two different LinkedIn people at the same company must never collapse.
+  const otherPerson = {
+    fullName: 'Jane Doe',
+    currentCompany: 'Acme LLC',
+    contactDetails: { linkedinUrl: 'https://linkedin.com/in/jane-doe-two' },
+  };
+  assert.equal(hasDuplicateLead(otherPerson, [storedWithLinkedIn]), false);
+
+  // A candidate with only name + company duplicates a stored lead that has LinkedIn
+  // (server rule: name_company is emitted unconditionally, B23 only exempts two
+  // conflicting LinkedIn identities).
+  const nameOnly = { fullName: 'Jane Doe', currentCompany: 'Acme' };
+  assert.equal(hasDuplicateLead(nameOnly, [storedWithLinkedIn]), true);
+
+  // The reverse direction is a duplicate too.
+  const storedWithoutLinkedIn = { fullName: 'Jane Doe', currentCompany: 'Acme' };
+  assert.equal(hasDuplicateLead(storedWithLinkedIn, [storedWithoutLinkedIn]), true);
+
+  // A shared email is a duplicate regardless of LinkedIn.
+  assert.equal(
+    hasDuplicateLead(
+      { fullName: 'Someone Else', contactDetails: { email: 'jane@acme.com' } },
+      [{ contactDetails: { email: 'jane@acme.com' } }],
+    ),
+    true,
+  );
+
+  // A name_domain-only collision is NOT a duplicate: the server never persists that key,
+  // so the client must not discard the prospect.
+  assert.equal(
+    hasDuplicateLead(
+      { fullName: 'Jane Doe', currentCompany: 'Acme', contactDetails: { website: 'https://shared-domain.com' } },
+      [{ fullName: 'Jane Doe', currentCompany: 'Globex', contactDetails: { website: 'https://shared-domain.com' } }],
+    ),
+    false,
+  );
 });
 
 test('checkHandleNameMismatch flags obvious multi-word name discrepancies without rejecting vanity handles', () => {

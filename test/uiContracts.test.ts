@@ -224,7 +224,11 @@ test('ScrapeWorkspace.tsx does not cancel backend mining sessions on unmount', (
   const unmountEffectMatch = scrapeSource.match(/useEffect\(\(\) => \(\) => \{([\s\S]*?)\}, \[\]\);/);
   assert.ok(unmountEffectMatch, 'Unmount effect must exist');
   assert.doesNotMatch(unmountEffectMatch[1], /\/cancel/);
-  assert.doesNotMatch(unmountEffectMatch[1], /activeDiscovery.*abort\(\)/);
+  // Aborting the LOCAL poll/SSE controller is required (it stops in-flight client requests
+  // from mutating state after unmount); only a backend cancel request is forbidden, and that
+  // is asserted above. The previous /activeDiscovery.*abort\(\)/ assertion contradicted the
+  // intentional client-side abort in this effect.
+  assert.match(unmountEffectMatch[1], /activeDiscovery\.controller\.abort\(\)/);
   assert.match(unmountEffectMatch[1], /miningTraceStore\.disconnect/);
 });
 

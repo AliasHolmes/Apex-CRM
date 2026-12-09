@@ -46,6 +46,11 @@ export interface AgentBrainExecutionOptions {
   decisionMakerRoles?: string[];
   keywords?: string[];
   mode?: "auto" | "harness" | "deterministic";
+  /**
+   * Resume an interrupted Agent Harness session from its durable checkpoint. Implies harness
+   * mode, because only the harness runner can restore `agentHarnessState`.
+   */
+  resumeFromCheckpoint?: boolean;
   maxTurns?: number;
   modelOverride?: string;
   llmClient?: HarnessLlmClient;
@@ -524,7 +529,8 @@ export async function executeAgentBrainDiscovery(
   abortSignal?: AbortSignal,
 ): Promise<AgentBrainExecutionResult> {
   const signal = abortSignal || options.abortSignal;
-  const requestedMode = options.mode || "auto";
+  // A checkpoint resume is only meaningful for the harness runner, so it forces harness mode.
+  const requestedMode = options.resumeFromCheckpoint ? "harness" : options.mode || "auto";
   const llmAvailable = Boolean(options.llmClient) || hasOpenAIKey();
 
   if (requestedMode === "harness" && !llmAvailable) {
@@ -547,6 +553,7 @@ export async function executeAgentBrainDiscovery(
       keywords: options.keywords,
       maxTurns: options.maxTurns,
       modelOverride: options.modelOverride,
+      resumeFromCheckpoint: Boolean(options.resumeFromCheckpoint),
       llmClient: options.llmClient,
       addExternalLog: options.addExternalLog,
       finalizeExternalSession: options.finalizeExternalSession,

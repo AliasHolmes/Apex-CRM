@@ -130,6 +130,37 @@ test("POST /leads/bulk records binary outcomes the learning loop can read", asyn
   });
 });
 
+test("POST /leads/bulk honours requireExisting for a lead deleted by another tab", async (t) => {
+  const ghostLead = {
+    id: "bulk-ghost-1",
+    profile: { fullName: "Ghost One", currentCompany: "Ghost One Co", currentTitle: "CEO" },
+    stage: "ENRICHED",
+    createdAt: new Date().toISOString(),
+  };
+
+  const postBulk = async (body: Record<string, unknown>) => {
+    const res = await fetch(`${baseUrl}/api/leads/bulk`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+
+  await t.test("requireExisting: true returns 409 instead of re-creating the lead", async () => {
+    const r = await postBulk({ leads: [ghostLead], requireExisting: true, perItemConflict: true });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.code, "LEAD_NO_LONGER_EXISTS");
+    assert.equal(readStoredLeadById("bulk-ghost-1"), null);
+  });
+
+  await t.test("without the flag the same request still creates the lead", async () => {
+    const r = await postBulk({ leads: [ghostLead], perItemConflict: true });
+    assert.equal(r.status, 200);
+    assert.equal(readStoredLeadById("bulk-ghost-1")?.stage, "ENRICHED");
+  });
+});
+
 test("PATCH /leads/:id requires a revision for an existing lead even with allowCreate", async () => {
   seed("patch-create-1", "Patch Create", "ENRICHED");
   const res = await fetch(`${baseUrl}/api/leads/patch-create-1`, {

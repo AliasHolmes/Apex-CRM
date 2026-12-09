@@ -17,6 +17,8 @@ import {
   readLeadsStats,
   invalidateLeadsStatsCache,
   getLeadsETag,
+  getLeadsDeleteCounter,
+  bumpLeadsDeleteCounter,
   readLeadsStageSummary,
   readStoredLeadById,
   hasLeadStoreBeenInitialized,
@@ -404,7 +406,9 @@ router.get("/leads", (req, res): any => {
         `{${deltaSince ? '"delta":true,' : ""}"apiVersion":1,"leads":[${validPayloads
           .join(",")}],"total":${total},"latestUpdatedAt":${JSON.stringify(
           latestUpdatedAt,
-        )},"stats":${JSON.stringify(stats)},"initialized":${initialized}}`,
+        )},"deleteCounter":${getLeadsDeleteCounter()},"stats":${JSON.stringify(
+          stats,
+        )},"initialized":${initialized}}`,
       );
     }
 
@@ -425,6 +429,7 @@ router.get("/leads", (req, res): any => {
       total: result.total,
       stats,
       initialized: hasLeadStoreBeenInitialized(),
+      deleteCounter: getLeadsDeleteCounter(),
     });
   } catch (error: any) {
     console.error("Failed to read leads from SQLite:", error);
@@ -514,7 +519,8 @@ router.get("/leads/export", (req, res): any => {
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.setHeader("Cache-Control", "no-cache, no-store");
-    return res.send(csv);
+    // UTF-8 BOM so Excel on Windows detects the encoding instead of mojibaking non-ASCII.
+    return res.send(`\uFEFF${csv}`);
   } catch (error: any) {
     console.error("Failed to export leads:", error);
     return res.status(500).json({ error: "Failed to export leads" });
@@ -627,6 +633,43 @@ router.patch("/leads/:id", (req, res): any => {
         actor: "user",
         createdAt: new Date().toISOString(),
       });
+    }
+
+    // The drawer also renders review_status_change and note rows, but nothing ever wrote
+    // them, so review decisions and notes edits left no audit trail. Same actor/createdAt
+    // shape as the stage_change row above, and nothing is logged when the value is
+    // unchanged.
+    if (writeResult.disposition !== "duplicate" && previousLead) {
+      const previousReviewStatus = previousLead.reviewStatus;
+      if (
+        storedLead.reviewStatus &&
+        previousReviewStatus &&
+        previousReviewStatus !== storedLead.reviewStatus
+      ) {
+        insertLeadActivity({
+          leadId: storedLead.id,
+          type: "review_status_change",
+          fromValue: String(previousReviewStatus),
+          toValue: String(storedLead.reviewStatus),
+          actor: "user",
+          createdAt: new Date().toISOString(),
+        });
+      }
+
+      const previousNotes =
+        typeof previousLead.notes === "string" ? previousLead.notes : "";
+      const nextNotes =
+        typeof storedLead.notes === "string" ? storedLead.notes : "";
+      if (previousNotes !== nextNotes) {
+        insertLeadActivity({
+          leadId: storedLead.id,
+          type: "note",
+          fromValue: previousNotes,
+          toValue: nextNotes,
+          actor: "user",
+          createdAt: new Date().toISOString(),
+        });
+      }
     }
 
     // G17: stage/review transitions write one binary outcome row and query performance feedback;
@@ -856,6 +899,7 @@ router.post("/leads/:id/merge", (req, res): any => {
       db.prepare("DELETE FROM lead_outcomes WHERE lead_id = ?").run(duplicateId);
       db.prepare("DELETE FROM lead_identity_conflicts WHERE canonical_lead_id = ? OR duplicate_lead_id = ?").run(duplicateId, duplicateId);
       db.prepare("DELETE FROM leads WHERE id = ?").run(duplicateId);
+      bumpLeadsDeleteCounter();
 
       // Log the merge activity.
       insertLeadActivity({
@@ -939,6 +983,10 @@ router.post("/leads/bulk", (req, res): any => {
     }
     const perItemConflict = req.body?.perItemConflict !== false;
     const forceOverwrite = req.body?.forceOverwrite === true;
+    // Callers that are updating leads they believe exist send requireExisting: true. Without
+    // it a lead deleted by another tab is silently re-INSERTed as a new revision-1 record
+    // instead of surfacing the LeadNotFoundError the 409 branch below reports.
+    const requireExisting = req.body?.requireExisting === true;
     // Snapshot the pre-write stage/review state so activity and outcome rows describe the
     // real transition (not "from nothing") and only fire when something changed.
     const previousById = new Map<string, Record<string, any> | null>();
@@ -950,6 +998,7 @@ router.post("/leads/bulk", (req, res): any => {
     // (conflicts flow into the perItemConflict bucket) unless the caller explicitly
     // opts out with forceOverwrite: true.
     const writeResults = upsertLeadsWithIdentity(leads, {
+      requireExisting,
       requireRevisionIfExists: true,
       perItemConflict,
       forceOverwrite,
@@ -1369,6 +1418,13 @@ router.get("/search-logs", (req, res): any => {
               ? phaseTimeline.reduce((acc: number, p: any) => acc + Number(p.events || 0), 0)
               : 0;
 
+      const existingCrmLeadsSkipped =
+        typeof sessionTrace.existingCrmLeadsSkipped === "number"
+          ? Number(sessionTrace.existingCrmLeadsSkipped)
+          : typeof (session?.stats as any)?.existingCrmLeadsSkipped === "number"
+            ? Number((session?.stats as any).existingCrmLeadsSkipped)
+            : 0;
+
       const traceSummary = {
         sessionId: log.id,
         query: log.prompt,
@@ -1383,6 +1439,7 @@ router.get("/search-logs", (req, res): any => {
         providerSummary,
         costSummary,
         phaseTimeline,
+        existingCrmLeadsSkipped,
         schemaVersion: sessionTrace.schemaVersion || log.schemaVersion || 1,
       };
 
@@ -1821,6 +1878,102 @@ router.post(
 
     const isAsyncMode =
       req.query.mode === "job" || req.headers["prefer"] === "respond-async";
+
+    // Agent-harness sessions checkpoint a different shape (`agentHarnessState`, with no
+    // top-level stage / promptQuery / targetLimit), which the discovery resume path cannot
+    // read: it would pass `promptQuery: undefined` into executeDiscoverySession and throw
+    // immediately. Route those checkpoints to the harness runner, which restores the saved
+    // context (queries already issued, candidate URLs, persisted lead ids, counters) through
+    // loadAgentHarnessContext instead of re-running the paid discovery pipeline.
+    const harnessState = (checkpoint as any)?.agentHarnessState;
+    if (harnessState && typeof harnessState === "object") {
+      const sessionRow = readMiningSessionById(sessionId) as any;
+      const abortController = new AbortController();
+      activeAgentBrainSessions.set(sessionId, abortController);
+      const agentBrainOptions = {
+        sessionId,
+        promptQuery:
+          typeof harnessState.promptQuery === "string" && harnessState.promptQuery.trim()
+            ? harnessState.promptQuery
+            : String(sessionRow?.prompt || ""),
+        requestedLimit:
+          Number(harnessState.requestedLimit) ||
+          Number(sessionRow?.requestedLimit || 25),
+        stage: (harnessState.stage === "ENRICHED" ? "ENRICHED" : "SCRAPED") as
+          | "SCRAPED"
+          | "ENRICHED",
+        reviewStatus: (harnessState.reviewStatus === "KEEP" ? "KEEP" : "UNREVIEWED") as
+          | "UNREVIEWED"
+          | "KEEP",
+        nextAction: (harnessState.nextAction === "CONNECT" ? "CONNECT" : "NONE") as
+          | "NONE"
+          | "CONNECT",
+        mode: "harness" as const,
+        resumeFromCheckpoint: true,
+        addExternalLog: (sid: string, line: string) =>
+          discoveryEngine.addLog(sid, line),
+        finalizeExternalSession: (sid: string) =>
+          discoveryEngine.finalizeExternalSession(sid),
+        onProgress: (evt: { phase: string; message: string }) => {
+          discoveryEngine.addLog(
+            sessionId,
+            `[AgentBrain:${evt.phase}] ${evt.message}`,
+          );
+        },
+        abortSignal: abortController.signal,
+      };
+
+      const markHarnessResumeFailure = (agentErr: any) => {
+        console.error(`[agent-harness resume error] ${sessionId}:`, agentErr);
+        discoveryEngine.addLog(
+          sessionId,
+          `[AgentBrain:error] ${agentErr?.message || "Agent Harness resume failed."}`,
+        );
+        try {
+          upsertMiningSession({
+            id: sessionId,
+            status: "error",
+            completedAt: new Date().toISOString(),
+            errorMessage: agentErr?.message || "Agent Harness resume failed.",
+          });
+        } catch (dbError) {
+          console.error(
+            `[mining-session resume] Failed to record harness error for ${sessionId}:`,
+            dbError,
+          );
+        }
+      };
+
+      if (isAsyncMode) {
+        void executeAgentBrainDiscovery(agentBrainOptions)
+          .catch(markHarnessResumeFailure)
+          .finally(() => {
+            activeAgentBrainSessions.delete(sessionId);
+            discoveryEngine.finalizeExternalSession(sessionId);
+          });
+
+        return res.status(202).json({
+          apiVersion: 1,
+          status: "running",
+          sessionId,
+          streamUrl: `${req.baseUrl || "/api"}/mining-sessions/${sessionId}/stream`,
+          message: "Resuming Agent Harness session from its checkpoint.",
+        });
+      }
+
+      try {
+        const agentResult = await executeAgentBrainDiscovery(agentBrainOptions);
+        return res.status(200).json(agentResult);
+      } catch (agentErr: any) {
+        markHarnessResumeFailure(agentErr);
+        return res.status(500).json({
+          error: agentErr?.message || "Failed to resume Agent Harness session.",
+        });
+      } finally {
+        activeAgentBrainSessions.delete(sessionId);
+        discoveryEngine.finalizeExternalSession(sessionId);
+      }
+    }
 
     if (isAsyncMode) {
       discoveryEngine.resume(sessionId).catch((err) => {

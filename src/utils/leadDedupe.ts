@@ -227,6 +227,71 @@ export const hasDuplicateProfile = (profile: Partial<LinkedInProfile> | Record<s
 };
 
 /**
+ * Canonical identity keys, mirroring `buildLeadIdentityKeys` in server/db.ts exactly (same
+ * field reads, same normalization). The server persists these in `lead_identities` and
+ * decides duplicates from them, so the client has to derive the same set to predict what
+ * POST /leads/bulk will do.
+ */
+export const buildCanonicalIdentityKeys = (input: any): Set<string> => {
+  const keys = new Set<string>();
+  if (!input || typeof input !== 'object') return keys;
+  const record = input as Record<string, any>;
+
+  const linkedinIdentity = canonicalLinkedInIdentity(getLeadLinkedInUrl(input));
+  if (linkedinIdentity) keys.add(linkedinIdentity);
+
+  const email = normalizeDedupeValue(
+    record?.profile?.contactDetails?.email ||
+    record?.contactDetails?.email ||
+    record?.email
+  );
+  if (email) keys.add(`email:${email}`);
+
+  const name = normalizeDedupeValue(record?.profile?.fullName || record?.fullName);
+  const company = normalizeCompanyName(
+    record?.profile?.currentCompany || record?.currentCompany || record?.company
+  );
+  if (name && company) keys.add(`name_company:${name}::${company}`);
+
+  return keys;
+};
+
+/**
+ * Duplicate decision that mirrors the server's persisted-identity rule, including the B23
+ * exemption in server/db.ts: any shared identity key means the same person, EXCEPT a
+ * `name_company:` match when BOTH records carry canonical LinkedIn identities that differ
+ * (two different people with the same name at the same company).
+ *
+ * The client save paths used to decide with `buildProfileDedupeKeys` /
+ * `hasDuplicateProfile`, which gate `name_company:` on the absence of a LinkedIn identity
+ * and add a `name_domain:` key the server never persists. The two halves therefore
+ * disagreed: a lead could be optimistically added and then removed when the server reported
+ * it as a duplicate, and a `name_domain:` collision silently discarded a prospect the server
+ * would have accepted. Those two helpers remain for in-session candidate sets and the server
+ * pre-filter, where only a key set (not the stored leads) is available.
+ */
+export const hasDuplicateLead = (candidate: any, existingLeads: any[]): boolean => {
+  const candidateKeys = buildCanonicalIdentityKeys(candidate);
+  if (candidateKeys.size === 0) return false;
+  const candidateLinkedIn = canonicalLinkedInIdentity(getLeadLinkedInUrl(candidate));
+
+  for (const lead of existingLeads || []) {
+    const leadKeys = buildCanonicalIdentityKeys(lead);
+    for (const key of candidateKeys) {
+      if (!leadKeys.has(key)) continue;
+      if (key.startsWith('name_company:')) {
+        const leadLinkedIn = canonicalLinkedInIdentity(getLeadLinkedInUrl(lead));
+        if (candidateLinkedIn && leadLinkedIn && candidateLinkedIn !== leadLinkedIn) {
+          continue;
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
  * Detects if a LinkedIn URL handle has a clear name mismatch with the profile's full name.
  * e.g. fullName: "Ben Brock", handle: "josh-catacutan-a15b911b6"
  * Only flags if the handle clearly consists of a different person's name (multiple name tokens),

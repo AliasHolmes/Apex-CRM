@@ -1082,6 +1082,9 @@ export function waitForProviderSlot(
       getCandidates,
       resolve: (p) => {
         if (settled) {
+          // The pump already reserved a slot (and a half-open probe) for this waiter;
+          // hand both back so a recovering provider is not wedged by a call that never ran.
+          releaseHalfOpenProbe(p.id);
           releaseProviderSlot(p.id);
           return;
         }
@@ -1206,6 +1209,21 @@ function isProviderProbeInFlight(providerId: string): boolean {
 function markHalfOpenProbeStarted(providerId: string): void {
   const health = getProviderHealth(providerId);
   if (health.status === "half_open") health.halfOpenActive = true;
+}
+
+/**
+ * Release the half-open probe reservation once the attempt it was taken for has finished,
+ * whatever the outcome: success, recorded failure, unrecorded failure (stall, planner hard
+ * timeout), or abort. Without this the flag stays true while status stays half_open, so
+ * isProviderProbeInFlight blocks every later probe for the process lifetime. Only touches
+ * state while the provider is still half-open, so transitions already applied by
+ * recordProviderSuccess / recordProviderFailure are never clobbered. Idempotent.
+ */
+function releaseHalfOpenProbe(providerId: string): void {
+  const health = getProviderHealth(providerId);
+  if (health.status === "half_open" && health.halfOpenActive) {
+    health.halfOpenActive = false;
+  }
 }
 
 export function getProviderHealthSummaries(): Record<
@@ -1560,6 +1578,25 @@ async function withProviderFallback<T>(
     }
     const freeButCooling = candidates.filter((p) => isProviderSlotFree(p.id));
     if (freeButCooling.length > 0 && candidates.every((p) => isProviderCoolingDown(p.id))) {
+      const chosen = freeButCooling[0];
+      // Keep the starvation guard, but honour a pending rate-limit backoff first: clearing
+      // it here made the 429 backoff a no-op and the next call re-dispatched at full rate.
+      // The backoff entry stays in place while waiting, and only the remaining window is
+      // awaited (bounded by the dynamic queue timeout, abort-aware). No backoff pending
+      // means no sleep and no change in behavior.
+      const backoffUntil = providerRateLimitBackoffUntil.get(chosen.id);
+      const backoffWaitMs = backoffUntil
+        ? Math.min(backoffUntil - Date.now(), resolveDynamicQueueTimeoutMs())
+        : 0;
+      let backoffWaitedMs = 0;
+      if (backoffWaitMs > 0) {
+        const backoffWaitStart = Date.now();
+        console.warn(
+          `[llm] ${chosen.name} cooling down after a rate limit: waiting ${Math.round(backoffWaitMs / 1000)}s before dispatch.`,
+        );
+        await sleepWithSignal(backoffWaitMs, executionOptions.signal);
+        backoffWaitedMs = Date.now() - backoffWaitStart;
+      }
       for (const p of freeButCooling) {
         providerCooldowns.delete(p.id);
         // Clear the rate-limit backoff together with the cooldown; otherwise the
@@ -1571,8 +1608,10 @@ async function withProviderFallback<T>(
           h.cooldownUntil = undefined;
         }
       }
-      acquireProviderSlot(freeButCooling[0].id);
-      return { provider: freeButCooling[0], queueWaitMs: 0 };
+      acquireProviderSlot(chosen.id);
+      // Queue time is excluded from the overall call budget, so account for the wait.
+      queueWaitTotalMs += backoffWaitedMs;
+      return { provider: chosen, queueWaitMs: backoffWaitedMs };
     }
     // A health probe reports a busy provider as busy; it never queues behind real work.
     if (isHealthProbe) return null;
@@ -1605,6 +1644,9 @@ async function withProviderFallback<T>(
     try {
       return { provider: slot.provider, result: await executeAttempt(slot.provider, slot.queueWaitMs) };
     } finally {
+      // Release the probe before the slot: releaseProviderSlot pumps the wait queue,
+      // which admits the next probe only once the reservation is free again.
+      releaseHalfOpenProbe(slot.provider.id);
       releaseProviderSlot(slot.provider.id);
     }
   };
@@ -3307,10 +3349,41 @@ function cleanJSONString(str: string): string {
   return cleaned;
 }
 
-const unsupportedJsonModeProviders = new Set<string>();
+/**
+ * How long a provider stays marked as rejecting response_format before it is re-tested.
+ * A permanent blacklist turns one transient rejection into a process-lifetime downgrade.
+ */
+const UNSUPPORTED_JSON_MODE_TTL_MS = 30 * 60_000;
+const unsupportedJsonModeProviders = new Map<string, number>();
 
 export function clearUnsupportedJsonModeProvidersForTest(): void {
   unsupportedJsonModeProviders.clear();
+}
+
+/** True while the provider is known to reject response_format; the entry expires so it is re-tested. */
+function isJsonModeUnsupported(providerName: string): boolean {
+  const expiresAt = unsupportedJsonModeProviders.get(providerName);
+  if (expiresAt === undefined) return false;
+  if (Date.now() >= expiresAt) {
+    unsupportedJsonModeProviders.delete(providerName);
+    return false;
+  }
+  return true;
+}
+
+function markJsonModeUnsupported(providerName: string): void {
+  unsupportedJsonModeProviders.set(providerName, Date.now() + UNSUPPORTED_JSON_MODE_TTL_MS);
+}
+
+/**
+ * True only when the upstream error names response_format / JSON mode itself. An unrelated
+ * 400/422 (token cap, routing, content filter, another unsupported parameter) must never
+ * blacklist a provider from JSON mode.
+ */
+function isJsonModeRejectionMessage(message: unknown): boolean {
+  return /response[_ -]?format|json[_ -]?mode|json[_ -]?object|json[_ -]?schema|json_validate_failed|failed to validate json|json_validate/i.test(
+    String(message || ""),
+  );
 }
 
 /**
@@ -3500,7 +3573,7 @@ export async function openAIStructured<T>(
       }
     }
     const effectiveUseJsonMode =
-      useJsonMode && !unsupportedJsonModeProviders.has(provider.name);
+      useJsonMode && !isJsonModeUnsupported(provider.name);
     try {
       text = await sendChatCompletion(provider, messages, {
         ...cacheWrappedOptions,
@@ -3509,22 +3582,15 @@ export async function openAIStructured<T>(
           : {}),
       });
     } catch (error: any) {
-      const messageRejectsJsonMode =
-        error.message.includes("json_validate_failed") ||
-        error.message.includes("Failed to validate JSON") ||
-        error.message.includes("json_validate") ||
-        error.message.includes("response_format") ||
-        error.message.includes("unsupported parameter");
+      // Only a rejection that names response_format / JSON mode is treated as a JSON-mode
+      // validation error: a bare 400/422 (token cap, routing, content filter) would
+      // otherwise blacklist the provider and retry a byte-identical request.
+      const messageRejectsJsonMode = isJsonModeRejectionMessage(error?.message);
       const isJsonValidationError =
-        error instanceof LLMProviderError &&
-        (messageRejectsJsonMode ||
-          // A bare 400/422 only implicates response_format when it was actually
-          // sent; otherwise the retry would be byte-identical and the provider
-          // would be blacklisted for an unrelated request error.
-          (effectiveUseJsonMode && (error.status === 400 || error.status === 422)));
+        error instanceof LLMProviderError && messageRejectsJsonMode;
 
       if (isJsonValidationError) {
-        unsupportedJsonModeProviders.add(provider.name);
+        markJsonModeUnsupported(provider.name);
         console.warn(
           `[llm] Structured output call failed for ${provider.name} with schema validation error. Disabling response_format for provider and retrying...`,
         );

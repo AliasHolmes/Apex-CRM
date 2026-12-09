@@ -26,5 +26,25 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noEmit": true
-  }
+  },
+  "include": [
+    "*.ts",
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "server/**/*.ts",
+    "scripts/**/*.ts",
+    "test/**/*.ts",
+    "public/**/*.js"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "build",
+    "coverage",
+    ".apex-data",
+    ".tmp-asm-patch",
+    ".workbuddy-ai",
+    ".codebase-memory",
+    ".perch"
+  ]
 }

@@ -210,11 +210,20 @@ test("shouldParkWithheldCandidate: correctly identifies candidates to park", () 
   assert.equal(shouldParkWithheldCandidate(lead1, qual4, sampleContract), false);
 
   // Scenario 5: Attribution contradicts brief -> DO NOT PARK (false)
+  // `queryAlignment` is typed "matches_brief" | "adjacent" | "contradicts"; the impossible
+  // "contradicts_brief" value used here made the branch unreachable and this assertion vacuous.
   const leadContradicted = {
     fullName: "Bob Jones",
-    companyAttribution: { queryAlignment: "contradicts_brief" },
+    companyAttribution: { queryAlignment: "contradicts" },
   };
   assert.equal(shouldParkWithheldCandidate(leadContradicted, qual1, sampleContract), false);
+
+  // Scenario 6: Non-contradicting attribution still parks -> PARK (true)
+  const leadAdjacent = {
+    fullName: "Bob Jones",
+    companyAttribution: { queryAlignment: "adjacent" },
+  };
+  assert.equal(shouldParkWithheldCandidate(leadAdjacent, qual1, sampleContract), true);
 });
 
 test("parkCandidate: deduplication and capacity (full pool rejects the newcomer)", () => {

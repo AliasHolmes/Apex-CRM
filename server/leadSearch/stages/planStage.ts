@@ -390,10 +390,6 @@ export async function executePlanStage(
         .sort(),
       signalCompanies: (signalCompanies || []).slice(0, 20),
       knownCompanyEntities: Array.from(knownCompanyEntities || []).slice(0, 20).sort(),
-      previousQueriesHash: createHash("sha1")
-        .update((generatedQueries || []).join("|"))
-        .digest("hex")
-        .slice(0, 8),
       missingRequirementIds:
         (state.previousRoundSummary as any)?.missingHardRequirementIds || [],
     });
@@ -672,7 +668,8 @@ export async function executePlanStage(
     (discoveredCompanies && discoveredCompanies.length > 0) ||
     (signalCompanies && signalCompanies.length > 0);
   const flywheelSlotsAvailable = planItems.length < maxTasks;
-  if (hasFlywheelCompanies && flywheelSlotsAvailable) {
+  const flywheelTimingOk = crmSaturationDominates || round >= 2;
+  if (hasFlywheelCompanies && flywheelSlotsAvailable && flywheelTimingOk) {
     if (discoveredCompanies.length > 0) {
       for (const company of discoveredCompanies) {
         if (!signalCompanies.includes(company)) {
@@ -690,9 +687,10 @@ export async function executePlanStage(
   }
 
   // Signal lane capping for person briefs:
-  // When searchSpec?.requiresPerson === true, cap the number of signal tasks to at most 1,
-  // so the engine does not burn ATS job-board queries that yield 0.198% conversion.
-  // Reallocate the remaining query slots to person or account lanes.
+  // Historical telemetry shows tavily|signal (380/382 zero-accepted) and
+  // corroborate|signal (176/177 zero-accepted) burn credits without converting.
+  // Reallocate tavily/corroborate signal queries to person lane on person briefs,
+  // while keeping at most 1 signal query only on non-tavily/non-corroborate providers.
   if (searchSpec?.requiresPerson === true) {
     let signalCount = 0;
     let reallocatedCount = 0;
@@ -704,8 +702,10 @@ export async function executePlanStage(
             item.family === "growth_signal" ||
             item.family === "tooling_signal"));
       if (isSignal) {
+        const prov = String(item.providerPreference || "tavily").toLowerCase();
+        const isZeroYieldProvider = prov === "tavily" || prov === "corroborate";
         signalCount++;
-        if (signalCount > 1) {
+        if (isZeroYieldProvider || signalCount > 1) {
           item.lane = "person";
           if (item.intent === "find_buying_signal" || !item.intent) {
             item.intent = "find_decision_makers";
@@ -716,7 +716,7 @@ export async function executePlanStage(
     }
     if (reallocatedCount > 0) {
       logEvent(
-        `Round ${round}: capped signal lane queries to 1 for person brief (reallocated ${reallocatedCount} query slot(s) to person lane).`,
+        `Round ${round}: reallocated ${reallocatedCount} low-yield signal lane query slot(s) to person lane for person brief.`,
       );
     }
   }
@@ -1069,7 +1069,7 @@ export async function executePlanStage(
  * share of the previous round made broader persona queries unproductive.
  */
 const NON_COMPANY_FLYWHEEL_REGEX =
-  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|opportunit(?:y|ies)|internships?|requirements?)\b/i;
+  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
 
 export function isValidFlywheelCompany(company: string): boolean {
   const clean = String(company || "").trim();

@@ -691,17 +691,27 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
         };
       }
 
-      // search_engine_batch accepts at most 5 queries per MCP call, so a
-      // 10-query tool request is dispatched as two sequential batches.
-      const batchEntries: Array<[string, any[]]> = [];
+      // search_engine_batch accepts at most 5 queries per MCP call; dispatch chunks
+      // concurrently (capped at 3 in parallel) instead of strictly sequentially.
+      const chunks: string[][] = [];
       for (let offset = 0; offset < queries.length; offset += 5) {
-        const chunk = queries.slice(offset, offset + 5);
-        const partial = await brightDataSearchBatch(chunk, {
-          engine: engine === "bing" ? "bing" : "google",
-          country,
-          signal: ctx.abortSignal,
-        });
-        batchEntries.push(...partial.entries());
+        chunks.push(queries.slice(offset, offset + 5));
+      }
+      const batchEntries: Array<[string, any[]]> = [];
+      for (let i = 0; i < chunks.length; i += 3) {
+        const wave = chunks.slice(i, i + 3);
+        const partials = await Promise.all(
+          wave.map((chunk) =>
+            brightDataSearchBatch(chunk, {
+              engine: engine === "bing" ? "bing" : "google",
+              country,
+              signal: ctx.abortSignal,
+            }),
+          ),
+        );
+        for (const partial of partials) {
+          batchEntries.push(...partial.entries());
+        }
       }
       ctx.brightDataLatencyMs += Date.now() - started;
       const mapped = batchEntries.map(([batchQuery, items]) => {
@@ -1136,8 +1146,18 @@ export const APEX_HARNESS_TOOLS: AgentToolSpec[] = [
       required: ["candidates"],
     },
     handler: async (args, ctx) => {
-      const existing = readExistingIdentityKeys();
-      ctx.existingIdentityKeys = existing;
+      const nowMs = Date.now();
+      const cacheMeta = ctx as any;
+      if (
+        !ctx.existingIdentityKeys ||
+        ctx.existingIdentityKeys.size === 0 ||
+        !cacheMeta._existingKeysRefreshedAt ||
+        nowMs - cacheMeta._existingKeysRefreshedAt > 60_000
+      ) {
+        ctx.existingIdentityKeys = readExistingIdentityKeys();
+        cacheMeta._existingKeysRefreshedAt = nowMs;
+      }
+      const existing = ctx.existingIdentityKeys;
       const candidates = Array.isArray(args.candidates) ? args.candidates : [];
       const results = candidates.map((c: any, idx: number) => {
         const keys: string[] = [];
@@ -2134,17 +2154,33 @@ export async function executeAgentTool(
   }
 
   ctx.toolCallCounts[name] = (ctx.toolCallCounts[name] || 0) + 1;
+  const MUTATING_HARNESS_TOOLS = new Set([
+    "session_start",
+    "crm_save_leads",
+    "session_finish",
+    "session_checkpoint",
+  ]);
+  const maybePersistCheckpoint = (force: boolean) => {
+    if (!ctx.sessionStarted || ctx.sessionFinished || name === "session_checkpoint") return;
+    const meta = ctx as any;
+    const now = Date.now();
+    const callsSince = (meta._readsSinceCheckpoint || 0) + 1;
+    const lastMs = meta._lastCheckpointAtMs || 0;
+    if (force || callsSince >= 10 || now - lastMs >= 30_000) {
+      persistHarnessSessionState(ctx);
+      meta._readsSinceCheckpoint = 0;
+      meta._lastCheckpointAtMs = now;
+    } else {
+      meta._readsSinceCheckpoint = callsSince;
+    }
+  };
   try {
     const result = await spec.handler(args || {}, ctx);
-    if (ctx.sessionStarted && !ctx.sessionFinished && name !== "session_checkpoint") {
-      persistHarnessSessionState(ctx);
-    }
+    maybePersistCheckpoint(MUTATING_HARNESS_TOOLS.has(name));
     return { ok: true, tool: name, result };
   } catch (error: any) {
     if (error?.name === "AbortError") throw error;
-    if (ctx.sessionStarted && !ctx.sessionFinished) {
-      persistHarnessSessionState(ctx);
-    }
+    maybePersistCheckpoint(true);
     return {
       ok: false,
       tool: name,

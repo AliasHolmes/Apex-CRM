@@ -35,8 +35,17 @@ export const PUBLIC_EMAIL_DOMAINS = [
   'yahoo.com',
   'outlook.com',
   'hotmail.com',
+  'live.com',
+  'msn.com',
+  'aol.com',
+  'me.com',
+  'mail.com',
+  'gmx.com',
+  'yandex.com',
+  'zoho.com',
   'icloud.com',
   'protonmail.com',
+  'proton.me',
 ] as const;
 
 export const DIRECTORY_AND_MEDIA_DOMAINS = [

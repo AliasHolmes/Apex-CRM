@@ -892,7 +892,12 @@ export async function evaluateIncrementalJudgeBatches(
         // Attribution timeout: 60s baseline allows Gemini reasoning overhead
         // without stalling the judge pipeline.
         timeoutMs: 60_000,
-        batchSize: Math.max(6, maxBatchCandidates),
+        batchSize: (() => {
+          const parsed = Number(process.env.COMPANY_ATTRIBUTION_BATCH_SIZE);
+          return Number.isFinite(parsed) && parsed >= 1
+            ? Math.min(Math.floor(parsed), 8)
+            : Math.max(4, maxBatchCandidates);
+        })(),
         sessionId: config.sessionId,
         round,
         recordTrace,

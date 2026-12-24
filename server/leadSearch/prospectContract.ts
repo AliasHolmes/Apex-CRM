@@ -464,16 +464,38 @@ export function scanBriefGeoEntities(brief: string): string[] {
   const text = clean(brief);
   if (!text) return [];
   const matches: string[] = [];
-  for (const m of text.matchAll(new RegExp(`\\b(${ALL_KNOWN_METROS.map((name) => name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")).join("|")})\\b`, "gi"))) {
+  const nonAmbiguousMetros = ALL_KNOWN_METROS.filter(
+    (name) => !AMBIGUOUS_METRO_NAMES.has(name.toLowerCase()),
+  );
+  if (nonAmbiguousMetros.length > 0) {
+    for (const m of text.matchAll(
+      new RegExp(
+        `\\b(${nonAmbiguousMetros.map((name) => name.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")).join("|")})\\b`,
+        "gi",
+      ),
+    )) {
+      matches.push(m[1]);
+    }
+  }
+  for (const m of text.matchAll(new RegExp(`\\b(${US_STATE_NAMES_SRC})\\b`, 'gi'))) {
+    // Avoid US state Georgia colliding with unrelated non-US context only when capitalized match is present
     matches.push(m[1]);
   }
-  for (const m of text.matchAll(new RegExp(`\\b(${US_STATE_NAMES_SRC})\\b`, 'g'))) matches.push(m[1]);
   for (const m of text.matchAll(new RegExp(`\\b(${REGION_NAMES_SRC})\\b`, 'gi'))) matches.push(m[1]);
   // Countries: single tokens plus two-word names like "united states".
+  // Apply pronoun-collision guards matching resolveGeo() so "Help us find..." never leaks "us" -> USA.
+  const PRONOUN_COLLISIONS = new Set(['us', 'me', 'am', 'in', 'is', 'at', 'as', 'an', 'be', 'by', 'do', 'go', 'he', 'if', 'it', 'my', 'no', 'of', 'on', 'or', 'so', 'to', 'up', 'we']);
   const words = lower(text).split(/[^a-z0-9.']+/).filter(Boolean);
   const pairs = words.map((w, i) => (words[i + 1] ? `${w} ${words[i + 1]}` : '')).filter(Boolean);
   for (const token of [...words, ...pairs]) {
-    if (resolveCountryCode(token)) matches.push(token);
+    if (!resolveCountryCode(token)) continue;
+    if (token === 'british' && /\bbritish\s+columbia\b/i.test(text)) continue;
+    if (token.length <= 2 && PRONOUN_COLLISIONS.has(token)) {
+      const upperHit = new RegExp(`\\b${token.toUpperCase()}\\b`).test(text);
+      const prepHit = new RegExp(`\\b(?:in|from|based\\s+in|located\\s+in|across|near)\\s+${token}\\b`, 'i').test(text);
+      if (!upperHit && !prepHit) continue;
+    }
+    matches.push(token);
   }
   return unique(matches);
 }
@@ -1006,8 +1028,8 @@ export function buildDeterministicProspectContract(brief: string, spec: Partial<
     : '';
 
   // Pattern C: Headcount / Employee size
-  // e.g. "with 5-50 employees"
-  const sizeMatch = clean(brief).match(/\b(\d+)(?:\s*-\s*(\d+))?\s+employees?\b/i);
+  // e.g. "with 5-50 employees", "3 to 15 employees", "20+ employees"
+  const sizeMatch = clean(brief).match(/\b(\d+)(?:\s*(?:[-\u2013\u2014]|\bto\b)\s*(\d+)|\s*\+)?\s+(?:employees?|staff|people|person)\b/i);
   const explicitCompanyKeywords = (spec?.company?.keywords || []).filter(keyword => lower(keyword) !== lower(brief) && isCleanCompanyTypeTerm(keyword));
   const ownerMatch = clean(brief).match(/\b(?:firm\s+)?owners?\b/i)?.[0] || '';
   const professionMatch = clean(brief).match(/\b(?:[a-z]+\s+){0,2}(?:lawyers?|attorneys?|dentists?|doctors?|brokers?|accountants?)\b/i)?.[0] || '';
@@ -1176,7 +1198,10 @@ export function buildDeterministicProspectContract(brief: string, spec: Partial<
     const minEmployees = Number(sizeMatch[1]);
     const maxEmployees = sizeMatch[2] ? Number(sizeMatch[2]) : undefined;
     const sizePhrase = maxEmployees ? `${minEmployees}-${maxEmployees} employees` : `${minEmployees}+ employees`;
-    addWithAlternatives('company_size', sizePhrase, [sizePhrase, `${minEmployees} to ${maxEmployees || ''} employees`].filter(Boolean), 'soft');
+    const sizeAlts = maxEmployees
+      ? [sizePhrase, `${minEmployees} to ${maxEmployees} employees`]
+      : [sizePhrase, `${minEmployees} or more employees`];
+    addWithAlternatives('company_size', sizePhrase, sizeAlts, 'soft');
   }
   if (intentMatch) {
     addWithAlternatives('signal', intentMatch, ['hiring', 'careers', 'open roles', 'recruiting', 'growing team'], 'soft');

@@ -138,15 +138,15 @@ ${hints.length > 0 ? `- Caller Hints: ${hints.join(" | ")}` : ""}
 6. **Save Progressively & Respect Turn Budget**: Do NOT wait until the end of the session to save leads -- persist each verified batch immediately with \`crm_save_leads\`. Keep hunting with new query angles until \`totalSavedInSession >= ${ctx.requestedLimit}\` (or exhaustive options are genuinely exhausted). When done (or when fewer than 3 turns remain), finish persisting any qualified leads and call \`session_finish\` with a concise summary.`;
 }
 
-function compactOldToolMessages(messages: ChatMessage[], keepRecentMessages = 14): ChatMessage[] {
+function compactOldToolMessages(messages: ChatMessage[], keepRecentMessages = 6): ChatMessage[] {
   if (messages.length <= keepRecentMessages + 2) return messages;
   const cutoff = messages.length - keepRecentMessages;
   return messages.map((msg, idx) => {
     if (idx < 2 || idx >= cutoff) return msg;
-    if (msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 1200) {
+    if (msg.role === "tool" && typeof msg.content === "string" && msg.content.length > 900) {
       return {
         ...msg,
-        content: `${msg.content.slice(0, 900)}\n...[truncated older tool output for context efficiency]`,
+        content: `${msg.content.slice(0, 650)}\n...[truncated older tool output for context efficiency]`,
       };
     }
     return msg;
@@ -155,8 +155,8 @@ function compactOldToolMessages(messages: ChatMessage[], keepRecentMessages = 14
 
 function formatToolResultForModel(payload: any): string {
   const json = JSON.stringify(payload);
-  if (json.length <= 16_000) return json;
-  return json.slice(0, 15_800) + "...(truncated)";
+  if (json.length <= 6_000) return json;
+  return json.slice(0, 5_800) + "...(truncated)";
 }
 
 export async function executeAgentHarnessSession(

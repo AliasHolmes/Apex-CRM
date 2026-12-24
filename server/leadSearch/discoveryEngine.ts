@@ -26,8 +26,8 @@ import {
 } from "../db.js";
 import * as db from "../db.js";
 
-const getRecentProspectContractByBrief: ((rawBrief: string) => any | null) | undefined = (
-  db as { getRecentProspectContractByBrief?: (rawBrief: string) => any | null }
+const getRecentProspectContractByBrief: ((rawBrief: string, policyVersion?: string) => any | null) | undefined = (
+  db as { getRecentProspectContractByBrief?: (rawBrief: string, policyVersion?: string) => any | null }
 ).getRecentProspectContractByBrief;
 import {
   hasOpenAIKey,
@@ -66,6 +66,7 @@ import {
   type LeadSourceProvider,
 } from "./scoring.js";
 import { SignalStore } from "./signalStore.js";
+import { buildRetrievalCacheKey } from "./retrievalCache.js";
 import { DEFAULT_DECISION_MAKER_ROLES } from "./defaultRoles.js";
 import {
   toLinkedInSearchQuery,
@@ -734,6 +735,10 @@ export async function executeDiscoverySession(
       );
     }
 
+    const contractSpecHash = searchSpec
+      ? crypto.createHash("sha1").update(JSON.stringify(searchSpec)).digest("hex").slice(0, 8)
+      : "default";
+
     const crmDomains = readStoredCompanyDomains(30);
     if (crmDomains.length > 0) {
       searchSpec.exclusions = searchSpec.exclusions || { companies: [], domains: [] };
@@ -751,10 +756,8 @@ export async function executeDiscoverySession(
     // Compile contract using LLM if OpenAI/Byesu key is configured and not resuming from existing or parent contract.
     let contract = options.initialCheckpoint?.contract || parentContract || fallbackContract;
     if (!options.initialCheckpoint?.contract && !parentContract) {
-      const specHash = searchSpec
-        ? crypto.createHash("sha1").update(JSON.stringify(searchSpec)).digest("hex").slice(0, 8)
-        : "default";
-      const cacheKey = `${query.trim().toLowerCase()}::${specHash}`;
+      const normalizedBriefKey = query.replace(/\s+/g, " ").trim().toLowerCase();
+      const cacheKey = `${normalizedBriefKey}::${contractSpecHash}`;
       const cached = getProspectContractCache(cacheKey, PROSPECT_CONTRACT_POLICY_VERSION);
       if (cached) {
         const hydrated = normalizeProspectContract(cached, query, fallbackContract);
@@ -871,15 +874,20 @@ export async function executeDiscoverySession(
           );
           let warmContractLoaded = false;
           try {
-            // If warm contract exists, use it instead of falling back to degraded deterministic contract
+            // If warm contract exists (matching current policy version and unexpired),
+            // validate coherence before reusing it instead of the deterministic fallback.
             const warmContract = typeof getRecentProspectContractByBrief === "function"
-              ? getRecentProspectContractByBrief(query)
+              ? getRecentProspectContractByBrief(query, PROSPECT_CONTRACT_POLICY_VERSION)
               : null;
             if (warmContract && (warmContract.contractVersion || warmContract.policyVersion || warmContract.version)) {
               if (!Array.isArray(warmContract.requirements)) {
                 warmContract.requirements = [];
               }
-              contract = warmContract;
+              const warmCoherence = validateAndHealContractCoherence(
+                normalizeProspectContract(warmContract, query, fallbackContract),
+                query,
+              );
+              contract = warmCoherence.contract;
               warmContractLoaded = true;
             }
           } catch {
@@ -1601,6 +1609,7 @@ export async function executeDiscoverySession(
         const earlyWaveStopReasons: string[] = [];
         const itemIdentityKey = (item: any) =>
           String(item?._normalizedUrl || item?._linkedinUsername || item?.url || "");
+        const earlyWaveRawKeys = new WeakMap<any[], string[]>();
         const earlyExtractPool = createLiveRollingPool<any[], void>({
             // One wave at a time; each wave's chunks fill the provider slots internally.
             concurrency: 1,
@@ -1626,15 +1635,16 @@ export async function executeDiscoverySession(
                   wave.consecutiveFailedExtractionRounds;
                 if (wave.stopReason) earlyWaveStopReasons.push(wave.stopReason);
               } catch (waveErr: any) {
-                // Un-mark so the final pass retries these candidates.
+                // Un-mark ONLY this failing wave's items so other completed waves
+                // are never re-fused or double-counted in rawCandidates.
                 for (const item of items) {
                   const key = itemIdentityKey(item);
                   if (key) earlyExtractedKeys.delete(key);
                 }
-                // The final pass must also be allowed to retry the items this
-                // wave consumed; already-extracted ones are filtered by
-                // seenCandidateKeys, so clearing cannot double-extract.
-                earlyProcessedKeys.clear();
+                const rawKeys = earlyWaveRawKeys.get(items) || [];
+                for (const rk of rawKeys) {
+                  if (rk) earlyProcessedKeys.delete(rk);
+                }
                 console.warn(
                   `[llm] Early extraction wave failed (final pass will retry): ${waveErr?.message || waveErr}`,
                 );
@@ -1654,10 +1664,14 @@ export async function executeDiscoverySession(
               : !earlyProcessedItems.has(item);
           });
           if (fresh.length === 0) return;
+          const freshRawKeys: string[] = [];
           for (const item of fresh) {
             earlyProcessedItems.add(item);
             const key = queueItemKey(item);
-            if (key) earlyProcessedKeys.add(key);
+            if (key) {
+              earlyProcessedKeys.add(key);
+              freshRawKeys.push(key);
+            }
           }
           const batchFuse = await executeFuseStage(sessionCtx, {
             round,
@@ -1677,6 +1691,7 @@ export async function executeDiscoverySession(
               seenPersonIdentifiers.add(key);
             }
           }
+          earlyWaveRawKeys.set(fused, freshRawKeys);
           earlyExtractPool.submit(fused);
         };
 
@@ -1958,7 +1973,13 @@ export async function executeDiscoverySession(
                   query: replenishQuery,
                   lane: "person",
                 });
-                const cachedReplenish = getSearchCacheEntry(execReplenishQuery);
+                const replenishCacheKey = buildRetrievalCacheKey("tavily", execReplenishQuery, {
+                  maxResults: 15,
+                  searchDepth: "basic",
+                  includeDomains: ["linkedin.com"],
+                  ...(tavilyCountry ? { country: tavilyCountry } : {}),
+                });
+                const cachedReplenish = getSearchCacheEntry(replenishCacheKey);
                 let rawReplenishItems: any[];
                 if (cachedReplenish && cachedReplenish.results.length > 0) {
                   stats.cacheHits++;
@@ -1984,7 +2005,13 @@ export async function executeDiscoverySession(
                       query: ablatedReplenishQuery,
                       lane: "person",
                     });
-                    const cachedAblated = getSearchCacheEntry(execAblated);
+                    const ablatedCacheKey = buildRetrievalCacheKey("tavily", execAblated, {
+                      maxResults: 15,
+                      searchDepth: "basic",
+                      includeDomains: ["linkedin.com"],
+                      ...(tavilyCountry ? { country: tavilyCountry } : {}),
+                    });
+                    const cachedAblated = getSearchCacheEntry(ablatedCacheKey);
                     if (cachedAblated && cachedAblated.results.length > 0) {
                       rawReplenishItems = cachedAblated.results;
                     } else {
@@ -1998,13 +2025,13 @@ export async function executeDiscoverySession(
                       });
                       rawReplenishItems = ablatedRes.items || [];
                       if (rawReplenishItems.length > 0) {
-                        upsertSearchCacheEntry(execAblated, rawReplenishItems, "tavily", ttlDays);
+                        upsertSearchCacheEntry(ablatedCacheKey, rawReplenishItems, "tavily", ttlDays);
                         stats.cacheWrites++;
                       }
                     }
                   }
                   if (rawReplenishItems.length > 0) {
-                    upsertSearchCacheEntry(execReplenishQuery, rawReplenishItems, "tavily", ttlDays);
+                    upsertSearchCacheEntry(replenishCacheKey, rawReplenishItems, "tavily", ttlDays);
                     stats.cacheWrites++;
                   }
                 }

@@ -150,8 +150,9 @@ export async function lookupCompanyDomain(
 
   try {
     const resp = await sessionCtx.ports.tavilySearch(query, {
-      max_results: 5,
-      search_depth: "basic",
+      maxResults: 5,
+      searchDepth: "basic",
+      includeRawContent: false,
       ...(options?.signal ? { signal: options.signal } : {}),
     });
 

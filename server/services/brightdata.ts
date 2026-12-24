@@ -2998,7 +2998,17 @@ export async function brightDataSearchBatch(
   };
 
   try {
-    const results = await executeBatch(activeEngine);
+    let results: Map<string, BrightDataSearchResult[]>;
+    try {
+      results = await executeBatch(activeEngine);
+    } catch (firstErr) {
+      if (isEmptyBodySerpTransientError(firstErr)) {
+        await new Promise((r) => setTimeout(r, 350));
+        results = await executeBatch(activeEngine);
+      } else {
+        throw firstErr;
+      }
+    }
     if (activeEngine === "google") {
       let totalCount = 0;
       for (const [, items] of results) {

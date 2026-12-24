@@ -36,7 +36,7 @@ export const EXECUTIVE_OVERRIDE_REGEX =
 
 /** Roles that serve an executive rather than hold the authority ("Executive Assistant to the CEO"). */
 export const SUBORDINATE_ROLE_REGEX =
-  /\b(?:assistant|secretary|aide|ea|pa)\s+(?:to|for)\b|\bchief\s+of\s+staff\s+to\b|\boffice\s+of\s+the\s+(?:ceo|founder|president|chairman)\b/i;
+  /\b(?:assistant|secretary|aide|ea|pa)\s+(?:to|for)\b|\b(?:founder|ceo|president|chairman)'?s?\s+(?:associate|assistant|aide|chief\s+of\s+staff)\b|\bchief\s+of\s+staff\s+to\b|\boffice\s+of\s+the\s+(?:ceo|founder|president|chairman)\b/i;
 
 export const STUDENT_CAMPUS_ORG_REGEX =
   /\b(?:student|campus|university|college)\s+(?:club|organization|society|association)\b/i;
@@ -85,8 +85,14 @@ export function classifyTitle(
 
   // Phase 4: alias-aware normalization -- expand standalone acronyms (MD, VP)
   // so "MD at Acme" matches managing-director executive patterns.
-  const expandedTitle = cleanTitle
-    .replace(/\bMD\b/g, 'Managing Director')
+  // Skip MD -> Managing Director in healthcare/medical briefs where MD means Medical Doctor.
+  const contractText = typeof contractOrContext === 'string'
+    ? contractOrContext
+    : `${contractOrContext?.brief || ''} ${(contractOrContext?.requirements || []).map((r: any) => r?.sourcePhrase || '').join(' ')}`;
+  const isMedicalContext = /\b(?:medical|healthcare|health\s*care|clinic|clinics|hospital|hospitals|physician|doctor|dental|clinical|biotech|patient)\b/i.test(contractText);
+  const expandedTitle = (isMedicalContext
+    ? cleanTitle
+    : cleanTitle.replace(/\bMD\b/g, 'Managing Director'))
     .replace(/\bVP\b/g, 'Vice President')
     .replace(/\bCEO\b/gi, 'CEO')
     .replace(/\bCTO\b/g, 'Chief Technology Officer')

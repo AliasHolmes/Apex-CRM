@@ -63,7 +63,7 @@ export const INTENT_PRESCREEN_REGEX =
 
 export function hasPlausibleIntentEvidence(lead: Record<string, any>): boolean {
   if (!lead) return false;
-  const text = [
+  const rawText = [
     lead.headline,
     lead.currentTitle,
     lead.profile?.headline,
@@ -73,6 +73,10 @@ export function hasPlausibleIntentEvidence(lead: Record<string, any>): boolean {
   ]
     .filter(Boolean)
     .join(" ");
+  // Strip common false-positive boilerplate ("former hiring manager", "seeking top talent")
+  const text = rawText
+    .replace(/\b(?:former|ex[- ]|previously|past)\s+(?:hiring|recruiting)\b/gi, " ")
+    .replace(/\bseeking\s+(?:top\s+talent|new\s+opportunit(?:y|ies)|a\s+(?:new\s+)?role|employment|positions?|internships?)\b/gi, " ");
   return INTENT_PRESCREEN_REGEX.test(text);
 }
 
@@ -105,12 +109,19 @@ export async function executeSelectStage(
   });
 
   const isShortfall = determineSelectionShortfall(qualifiedLeads.length, targetLimit);
-  const forceShortfallEnrichment = process.env.ENRICH_SHORTFALL_LEADS === "true";
-  const shouldRunIntent = shouldRunIntentEnrichment(isShortfall, forceShortfallEnrichment, qualifiedLeads.length);
+  const rawShortfallEnv = (process.env.ENRICH_SHORTFALL_LEADS || "").trim().toLowerCase();
+  const forceShortfallEnrichment = rawShortfallEnv === "true";
+  const skipShortfallEnrichment = rawShortfallEnv === "false";
+  const shouldRunIntent =
+    isShortfall && skipShortfallEnrichment
+      ? false
+      : shouldRunIntentEnrichment(isShortfall, forceShortfallEnrichment, qualifiedLeads.length);
 
   if (isShortfall) {
     logEvent(
-      `Shortfall detected (${qualifiedLeads.length} < ${targetLimit}): all candidates guaranteed selection; proceeding with intent enrichment on available qualified leads.`,
+      shouldRunIntent
+        ? `Shortfall detected (${qualifiedLeads.length} < ${targetLimit}): all candidates guaranteed selection; proceeding with intent enrichment on available qualified leads.`
+        : `Shortfall detected (${qualifiedLeads.length} < ${targetLimit}): ENRICH_SHORTFALL_LEADS=false; skipping optional Phase 4/5 intent enrichment.`,
     );
   }
 
@@ -170,6 +181,9 @@ export async function executeSelectStage(
           ? async (q) =>
               (
                 await ports.tavilySearch(q, {
+                  maxResults: 5,
+                  searchDepth: "basic",
+                  includeRawContent: false,
                   signal: state.abortController.signal,
                 })
               ).items
@@ -294,23 +308,6 @@ export async function executeSelectStage(
     ? quantizeBriefToCentroid(contract || briefText)
     : deriveContractDomainCluster(contract, briefText);
 
-  // Pre-merge requirementFailCounts per scopeKey so within-session runs accumulate additively
-  const mergedFailCountsByScope = new Map<string, Record<string, number>>();
-  for (const run of stats.queryRuns || []) {
-    if (!run?.requirementFailCounts) continue;
-    const family = run.family || 'general';
-    const lane = run.lane || 'person';
-    const provider = run.providerPreference || 'tavily';
-    const sKey = useCentroid
-      ? centroidScopeKey({ family, lane, providerPreference: provider }, domainCluster)
-      : buildScopeKey({ domainCluster, family, lane, provider });
-    const acc = mergedFailCountsByScope.get(sKey) || {};
-    for (const [reqId, cnt] of Object.entries(run.requirementFailCounts)) {
-      acc[reqId] = (acc[reqId] || 0) + Number(cnt);
-    }
-    mergedFailCountsByScope.set(sKey, acc);
-  }
-
   const perfUpdates = stats.queryRuns.map((run: any) => {
     const family = run.family || 'general';
     const lane = run.lane || 'person';
@@ -318,11 +315,12 @@ export async function executeSelectStage(
     const scopeKey = useCentroid
       ? centroidScopeKey({ family, lane, providerPreference: provider }, domainCluster)
       : buildScopeKey({ domainCluster, family, lane, provider });
-    const lookupKey = scopeKey;
-    const mergedCounts = mergedFailCountsByScope.get(lookupKey) || run.requirementFailCounts;
+    // Record per-run fail counts rather than repeating merged scope totals on every
+    // run, avoiding N-way inflation when recordQueryPerformanceBatch merges additively.
+    const perRunCounts = run.requirementFailCounts;
     const failDigest =
-      mergedCounts && Object.keys(mergedCounts).length > 0
-        ? JSON.stringify(mergedCounts)
+      perRunCounts && Object.keys(perRunCounts).length > 0
+        ? JSON.stringify(perRunCounts)
         : undefined;
     return {
       ...(scopeKey ? { scopeKey } : {}),

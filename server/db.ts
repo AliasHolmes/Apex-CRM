@@ -4354,14 +4354,26 @@ export function getProspectContractCache(
   }
 }
 
-export function getRecentProspectContractByBrief(rawBrief: string): any | null {
+export function getRecentProspectContractByBrief(
+  rawBrief: string,
+  policyVersion?: string,
+): any | null {
   try {
     const db = getLeadsDb();
-    const row = db
-      .prepare(
-        `SELECT contract_json FROM prospect_contract_cache WHERE raw_brief = ? ORDER BY created_at DESC LIMIT 1`,
-      )
-      .get(rawBrief) as { contract_json?: string } | undefined;
+    const nowIso = new Date().toISOString();
+    const row = (
+      policyVersion
+        ? db
+            .prepare(
+              `SELECT contract_json FROM prospect_contract_cache WHERE raw_brief = ? AND policy_version = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(rawBrief, policyVersion, nowIso)
+        : db
+            .prepare(
+              `SELECT contract_json FROM prospect_contract_cache WHERE raw_brief = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`,
+            )
+            .get(rawBrief, nowIso)
+    ) as { contract_json?: string } | undefined;
     return row?.contract_json ? JSON.parse(row.contract_json) : null;
   } catch (error) {
     return null;

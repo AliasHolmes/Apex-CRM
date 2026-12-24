@@ -23,6 +23,7 @@ export type QueryComplexity = {
 export type GeoResolution = {
   geo: string;
   countryAnchor: string | null;
+  countries?: string[];
   metros: string[];
   invented: boolean;
 };
@@ -32,59 +33,70 @@ const lower = (v: unknown) => clean(v).toLowerCase();
 
 const INTENT_TRIGGER = /\b(hiring|recruiting|looking\s+for|seeking|using|evaluating|migrating|switching|scaling\s+past|manual\s+process|bottleneck|open\s+role|partner\s+program|white\s*label|subcontract|funding|funded|series|expanding|churn|automation|workflows?)\b/i;
 
-const ROLE_HINT = /\b(founder|owner|ceo|cto|cmo|cfo|coo|cro|president|partner|director|vp|vice president|head|chief|manager|coach|doctor|lawyer|owner|managing director|principal|lead)\b/i;
-const INDUSTRY_HINT = /\b(saas|agency|agencies|clinic|hospital|shopify|ecommerce|manufacturing|law|coaching|fintech|biotech|consulting|studio|firm|dental|real estate|solar|recruiting)\b/i;
-const SENIORITY_HINT = /\b(senior|junior|lead|principal|executive|founder|partner|director|vp|chief|c-level|decision maker)\b/i;
+const ROLE_HINT = /\b(founders?|co-?founders?|owners?|ceos?|ctos?|cmos?|cfos?|coos?|cros?|presidents?|partners?|directors?|vps?|vice\s+presidents?|heads?|chiefs?|managers?|coach(?:es)?|doctors?|lawyers?|managing\s+directors?|principals?|leads?)\b/i;
+const INDUSTRY_HINT = /\b(saas|agenc(?:y|ies)|clinics?|hospitals?|shopify|ecommerce|e-commerce|manufacturing|law|coaching|fintech|biotech|consulting|consultanc(?:y|ies)|studios?|firms?|dental|real\s+estate|solar|recruiting)\b/i;
+const SENIORITY_HINT = /\b(senior|junior|leads?|principals?|executives?|founders?|co-?founders?|owners?|partners?|directors?|vps?|chiefs?|c-level|decision\s+makers?|ceos?|ctos?|cmos?|cfos?|coos?|cros?|presidents?)\b/i;
 const SIGNAL_HINT = /\b(hiring|using|need|pain|bottleneck|manual|scaling|migrating|funded|expanding|growth|buying)\b/i;
 
 export function resolveGeo(brief: unknown): GeoResolution {
   const text = lower(brief);
   if (!text) return { geo: 'open_global', countryAnchor: null, metros: [], invented: false };
-  // Longest-key-first scan so "united states" wins over "us"
+  // Longest-key-first scan prevents "us" inside "united states", while collecting
+  // all distinct matches sorted by earliest position in the brief so multi-country
+  // briefs anchor on the user's first-stated primary country rather than the longest name.
   const keys = Object.keys(COUNTRY_CANONICAL_MAP).sort((a, b) => b.length - a.length);
+  const raw = String(brief || '');
+  const PRONOUN_COLLISIONS = new Set(['us', 'me', 'am', 'in', 'is', 'at', 'as', 'an', 'be', 'by', 'do', 'go', 'he', 'if', 'it', 'my', 'no', 'of', 'on', 'or', 'so', 'to', 'up', 'we']);
+  const hits: Array<{ key: string; canonical: string; index: number }> = [];
+  const seenCanon = new Set<string>();
+  const matchedSpans: Array<[number, number]> = [];
   for (const key of keys) {
-    // Skip 2-letter codes in short-text scan to avoid false positives ("in", "us" inside words);
-    // require word-boundary match and for 2-char keys require len>12 chars context or explicit pattern
     const escaped = key.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
     const re = new RegExp(`\\b${escaped}\\b`, 'i');
-    if (!re.test(text)) continue;
+    const m = re.exec(text);
+    if (!m) continue;
+    const spanStart = m.index;
+    const spanEnd = m.index + m[0].length;
+    if (matchedSpans.some(([s, e]) => spanStart >= s && spanEnd <= e)) continue;
+    if (key === 'british' && /\bbritish\s+columbia\b/i.test(text)) continue;
+    if (key === 'georgia' && !/\b(?:country\s+of\s+georgia|tbilisi|georgia\s*,?\s*ge)\b/i.test(text)) continue;
     if (key.length <= 2) {
-      // G21: 2-char keys need positive geographic evidence, not just length.
-      // Common pronouns colliding with ISO codes (us, me=Montenegro, am=Armenia,
-      // in, is, at...) must never anchor geo from lowercase prose.
-      const raw = String(brief || '');
       const upperHit = new RegExp(`\\b${escaped.toUpperCase()}\\b`).test(raw);
       const metroHit = (COUNTRY_TO_METROS[key] || [])
-        .filter(m => !AMBIGUOUS_METRO_NAMES.has(m.toLowerCase()))
-        .some(m => text.includes(m.toLowerCase()));
-      const PRONOUN_COLLISIONS = new Set(['us', 'me', 'am', 'in', 'is', 'at', 'as', 'an', 'be', 'by', 'do', 'go', 'he', 'if', 'it', 'my', 'no', 'of', 'on', 'or', 'so', 'to', 'up', 'we']);
+        .filter(metro => !AMBIGUOUS_METRO_NAMES.has(metro.toLowerCase()))
+        .some(metro => text.includes(metro.toLowerCase()));
       if (PRONOUN_COLLISIONS.has(key.toLowerCase())) {
-        // Require prepositional adjacency ("in US", "based in ME") or uppercase or metro.
         const prepositionalHit = new RegExp(`\\b(?:in|from|based\\s+in|located\\s+in|across|near)\\s+${escaped}\\b`, 'i').test(raw);
         if (!prepositionalHit && !upperHit && !metroHit) continue;
       } else {
-        // Guard: single common words -- demand the brief also mentions a metro or explicit geo cue,
-        // or the key is uppercase in the raw brief (e.g. "IN", "BR", "AE").
         if (!upperHit && !metroHit && text.length < 24) continue;
       }
     }
     const canonical = COUNTRY_CANONICAL_MAP[key];
-    const countryMetros = COUNTRY_TO_METROS[key] || COUNTRY_TO_METROS[canonical.toLowerCase()] || [];
-    // If the brief already names specific city/metro hub(s) inside this country
-    // (e.g. "from the USA, New York"), preserve only those named metros so
-    // downstream planners treat it as a locked metro search instead of drifting nationwide.
+    matchedSpans.push([spanStart, spanEnd]);
+    if (!seenCanon.has(canonical)) {
+      seenCanon.add(canonical);
+      hits.push({ key, canonical, index: spanStart });
+    }
+  }
+  if (hits.length > 0) {
+    hits.sort((a, b) => a.index - b.index);
+    const primary = hits[0];
+    const countryMetros = COUNTRY_TO_METROS[primary.key] || COUNTRY_TO_METROS[primary.canonical.toLowerCase()] || [];
     const explicitMetros = countryMetros.filter((metro) => {
-      if (AMBIGUOUS_METRO_NAMES.has(metro.toLowerCase())) {
-        const metroEsc = metro.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
-        return new RegExp(`\\b${metroEsc}\\b`, 'i').test(text);
-      }
       const metroEsc = metro.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
       if (new RegExp(`\\b${metroEsc}\\b`, 'i').test(text)) return true;
       if (metro.toLowerCase() === 'new york' && /\bnyc\b/i.test(text)) return true;
       return false;
     });
     const metros = explicitMetros.length > 0 ? explicitMetros : countryMetros;
-    return { geo: canonical.toLowerCase().replace(/\s+/g, '_'), countryAnchor: canonical, metros: [...metros], invented: false };
+    return {
+      geo: primary.canonical.toLowerCase().replace(/\s+/g, '_'),
+      countryAnchor: primary.canonical,
+      countries: hits.map((h) => h.canonical),
+      metros: [...metros],
+      invented: false,
+    };
   }
   // Explicit region words without country mapping
   if (/\b(remote|worldwide|global|anywhere|emea|apac|latam|dach|nordics)\b/i.test(text)) {

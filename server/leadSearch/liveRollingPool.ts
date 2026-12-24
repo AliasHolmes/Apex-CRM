@@ -52,8 +52,9 @@ export function createLiveRollingPool<T, R>(
       const next = queue.shift();
       if (!next) return;
       if (options.shouldStop?.()) {
-        // Stop dequeuing further work; in-flight items still finish. The stopped item is
-        // reported as undefined, mirroring runRollingPool's startedCount semantics.
+        // Stop dequeuing further work; in-flight items still finish. Count skipped
+        // items as completed so ensureWorkers() does not spin on un-drained entries.
+        completed++;
         continue;
       }
       try {

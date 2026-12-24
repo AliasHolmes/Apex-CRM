@@ -313,7 +313,9 @@ const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemin
 
 const TASK_REASONING_EFFORT: Record<string, "low" | "medium" | "high"> = {
   judge: "high",
+  post_finalist_judge: "medium",
   contract: "medium",
+  agent_harness: "medium",
   strategist: "low",
   extraction: "low",
   company_attribution: "low",
@@ -2045,10 +2047,14 @@ async function sendChatCompletionCore(
         ? 6_000
         : 1_200;
   const maxAllowedOutputTokens = isReasoningCapable ? 65_536 : 16_384;
+  const rawJudgeFloor = Number(process.env.LLM_JUDGE_MIN_OUTPUT_FLOOR);
+  const judgeStageFloor = Number.isFinite(rawJudgeFloor) && rawJudgeFloor >= 4096
+    ? Math.min(Math.floor(rawJudgeFloor), maxAllowedOutputTokens)
+    : 20_000;
   const stageFloor = (stage === "judge" && isReasoningCapable)
-    ? 40_000
-    : ((stage === "contract" || stage === "strategist") && isReasoningCapable)
-      ? 36_000
+    ? judgeStageFloor
+    : (stage === "contract" && isReasoningCapable)
+      ? 12_288
       : 0;
   const effectiveMaxTokens =
     provider.id === "groq"
@@ -2085,7 +2091,6 @@ async function sendChatCompletionCore(
     sessionHeaders["x-langfuse-tags"] = "apex-crm,mining-session";
   }
   const isFailsafe = provider.id === "groq" || provider.id === "openrouter";
-    (isReasoningCapable ? "high" : (options?.responseFormat ? "low" : undefined));
   const shouldSendReasoningEffort =
     !isFailsafe &&
     Boolean(effectiveReasoningEffort) &&
@@ -3514,6 +3519,9 @@ export async function openAIStructured<T>(
   };
 
   const cacheEnabled = process.env.LLM_COMPLETION_CACHE !== "false";
+  const stageKey = String(options?.metadata?.stage || "").toLowerCase();
+  const cacheReasoningEffort =
+    options?.reasoningEffort ?? (stageKey && TASK_REASONING_EFFORT[stageKey]) ?? "";
   // Base content is provider-agnostic; the per-provider hash is derived inside
   // the fallback operation so a Byesu response is never reused for Groq/OpenRouter.
   const cacheBaseContent = cacheEnabled
@@ -3522,7 +3530,7 @@ export async function openAIStructured<T>(
         prompt,
         JSON.stringify(normalizedSchema || {}),
         options?.temperature ?? 0,
-        options?.maxTokens ?? 0,
+        cacheReasoningEffort,
         useJsonMode ? "json" : "text",
       ].join("::")
     : "";
@@ -3568,8 +3576,8 @@ export async function openAIStructured<T>(
             // Cached response invalid for current schema, proceed to fresh generation
           }
         }
-      } catch {
-        // Non-fatal cache lookup failure
+      } catch (cacheErr: any) {
+        console.warn(`[llm] Completion cache lookup failed: ${cacheErr?.message || cacheErr}`);
       }
     }
     const effectiveUseJsonMode =

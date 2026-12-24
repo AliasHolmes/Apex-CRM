@@ -718,6 +718,7 @@ export async function runLinkedInPostIntentEnrichment(
                   searchDepth: "basic",
                   maxResults: 5,
                   includeDomains: ["linkedin.com"],
+                  includeRawContent: false,
                 });
                 const items = Array.isArray(tavilyRes)
                   ? tavilyRes

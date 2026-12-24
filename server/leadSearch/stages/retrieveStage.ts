@@ -407,6 +407,7 @@ export async function executeRetrieveStage(
                     queryRuns[index].providerUnits += 1;
                     const rwRes = await ports.tavilySearch(rewritten.query, {
                       ...tavilyOptions,
+                      includeRawContent,
                       signal: signal || state.abortController.signal,
                     });
                     const rwCount = rwRes.items?.length || 0;

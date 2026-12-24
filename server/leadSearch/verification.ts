@@ -144,7 +144,6 @@ export function verifyDecisionMakerFromEvidence(input: {
   // If query explicitly asks for a weak title (e.g. "I want interns"), don't ignore it.
   const isWeakTitleRequested = WEAK_REQUEST_PATTERNS.some(pattern => pattern.test(queryText));
 
-  const positiveMatches = collectMatches(textToSearch, POSITIVE_TITLE_PATTERNS);
   const seniorityPositive = POSITIVE_SENIORITY_PATTERNS.some(pattern => pattern.test(seniorityText));
   const rawWeakMatches = collectMatches(profileIdentityText, WEAK_TITLE_PATTERNS);
   const weakMatches = rawWeakMatches.filter(label => {
@@ -154,8 +153,14 @@ export function verifyDecisionMakerFromEvidence(input: {
   const hasStudentOrgConflict = STUDENT_CAMPUS_ORG_REGEX.test(profileIdentityText);
   const hasAssistantAuthorityConflict = SUBORDINATE_ROLE_REGEX.test(profileIdentityText);
   const classification = classifyTitle(profileIdentityText);
-  const hasPositiveTitle = positiveMatches.length > 0 || seniorityPositive || classification.isExecutive;
   const hasWeakTitle = weakMatches.length > 0 || classification.isIC;
+  // Match positive authority titles on identity fields first; only scan evidenceText
+  // when the identity title is neutral/unclear (never to override a weak IC title).
+  const identityPositiveMatches = collectMatches(profileIdentityText, POSITIVE_TITLE_PATTERNS);
+  const positiveMatches = identityPositiveMatches.length > 0 || hasWeakTitle
+    ? identityPositiveMatches
+    : collectMatches(evidenceText, POSITIVE_TITLE_PATTERNS);
+  const hasPositiveTitle = positiveMatches.length > 0 || seniorityPositive || classification.isExecutive;
   const weakConflictOverridesPositive = hasStudentOrgConflict || hasAssistantAuthorityConflict;
   const ignoredTitle = !isWeakTitleRequested && hasWeakTitle && (!hasPositiveTitle || weakConflictOverridesPositive);
 

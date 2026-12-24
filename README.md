@@ -190,7 +190,7 @@ flowchart TD
 #### 16. Provider Concurrency & Modernized Batching (ADR-0009, ADR-0016, ADR-0017, ADR-0018)
 
 - **High Provider Concurrency**: Enables concurrent in-flight requests across stages (`OPENAI_CONCURRENT_SLOTS=8`, `BYESU_CONCURRENT_SLOTS=8`, `LEAD_EXTRACTION_CONCURRENCY=8`, `FINALIST_JUDGE_CONCURRENCY=8`, `attributionConcurrency` up to 8), fully utilizing local OmniRoute throughput without rate limit stalls.
-- **1-Candidate Micro-Splits & Stage-Calibrated Reasoning (ADR-0017, ADR-0018)**: Distributes extraction across 8 parallel slots (`LEAD_EXTRACTION_CHUNK_CHARS=8000`, `LEAD_EXTRACTION_MAX_BLOCKS_PER_CHUNK=3`) and finalist judging into 1-candidate micro-splits (`FINALIST_JUDGE_MICRO_BATCH_SIZE=1`). Calibrates `TASK_REASONING_EFFORT` per stage (`low` on extraction and attribution for ~10-15s execution, `high` on judging for deep qualification), eliminating multi-candidate reasoning thrashing while completing single-candidate evaluations with dynamic 150s-180s timeout scaling (ADR-0018).
+- **Calibrated Micro-Batching, Coalescing & Stage-Calibrated Reasoning (ADR-0017, ADR-0018, 2026-12-24 Pass 1+2)**: Distributes extraction across 8 parallel slots (`LEAD_EXTRACTION_CHUNK_CHARS=8000`, `LEAD_EXTRACTION_MAX_BLOCKS_PER_CHUNK=3`, coalesced early waves `LEAD_EXTRACTION_COALESCE_TARGET=6` / `LEAD_EXTRACTION_COALESCE_MS=600`), company attribution at `COMPANY_ATTRIBUTION_BATCH_SIZE=6` (`12,000`-char shared budget), and finalist judging at `FINALIST_JUDGE_MICRO_BATCH_SIZE=3` (`LLM_JUDGE_REASONING_EFFORT=medium`, `LLM_JUDGE_MIN_OUTPUT_FLOOR=10000` override; code defaults remain `high` / `20,000` when unset). `TASK_REASONING_EFFORT` maps `contract`/`post_finalist_judge`/`agent_harness` to `medium`, and `strategist`/`extraction`/`company_attribution`/`intent_signals`/`post_intent`/`enrich` to `low`, with `stageFloor` trimmed (`contract: 6,144`, `strategist: 0`) to eliminate empty headroom timeout inflation.
 - **OmniRoute 429 Cooldown & Reset Tracking**: Tracks upstream provider rate limit cooldowns (`model_cooldown` and `reset_seconds`) in `llm.ts`, pausing queue dispatch until the cooldown expires to prevent cascading 429 retries across concurrent slots.
 - **Rolling-Pool Early Stopping**: Fine-grained quota fulfillment in `runRollingPool` halts evaluation as soon as the target cushion is reached and skips remaining batches to save token overhead and latency.
 
@@ -321,12 +321,21 @@ BYESU_BASE="https://byesu.com/v1"
 BYESU_MODEL="gpt-6.1-sol"
 BYESU_CONCURRENT_SLOTS="8"
 
-# High-Concurrency Distributed Micro-Batching (ADR-0016 & ADR-0017)
+# High-Concurrency Distributed Micro-Batching & Coalescing (2026-12-24 calibrated)
 LEAD_EXTRACTION_MAX_BLOCKS_PER_CHUNK="3"
 LEAD_EXTRACTION_CHUNK_CHARS="8000"
 LEAD_EXTRACTION_CONCURRENCY="8"
-FINALIST_JUDGE_MICRO_BATCH_SIZE="1"
+LEAD_EXTRACTION_COALESCE_TARGET="6"
+LEAD_EXTRACTION_COALESCE_MS="600"
+COMPANY_ATTRIBUTION_BATCH_SIZE="6"
+FINALIST_JUDGE_MICRO_BATCH_SIZE="3"
 FINALIST_JUDGE_CONCURRENCY="8"
+LLM_JUDGE_REASONING_EFFORT="medium"
+LLM_JUDGE_MIN_OUTPUT_FLOOR="10000"
+ENRICH_SHORTFALL_LEADS="false"
+LEAD_SEARCH_TIMEOUT_MS="1800000"
+LEAD_MARGINAL_YIELD_STOP_ENABLED="true"
+LEAD_ADAPTIVE_REWARD_V2="true"
 
 TAVILY_API_KEYS='["tavily_key_1", "tavily_key_2"]'
 TAVILY_API_KEY="tavily_key_3"

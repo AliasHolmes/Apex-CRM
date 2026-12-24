@@ -88,24 +88,20 @@ Highest qualified leads per run came from identity-anchored person queries:
 
 ---
 
-## 4. Parser Quirks to Avoid (Live Benchmark Findings)
+## 4. Status of the 4 Parser Quirks (Updated 2026-12-24)
 
-When writing prompts today, watch out for these 4 behaviors in the deterministic fallback path:
+All 4 deterministic parser quirks discovered in the initial benchmark have now been patched in code (2026-12-24):
 
-1. **Longest country name wins in multi-country lists:**
-   - `"UK, Canada, or Australia"` causes `resolveGeo()` to anchor on `Australia` (longest string) while `buildDeterministicProspectContract()` anchors on `UK`.
-   - *Workaround:* Limit to **2-3 countries** and put your primary target country first.
-2. **First segment before `or` becomes the `HARD company_type`:**
-   - `"Shopify or ecommerce performance marketing agencies"` compiles to `HARD company_type: Shopify`.
-   - *Workaround:* Put the complete noun phrase first (e.g., `"ecommerce performance marketing agencies, Shopify Plus agencies"`).
-3. **Only hyphenated headcount (`10-50 employees`) matches `company_size`:**
-   - `"3 to 15 employees"` is silently ignored by the deterministic regex; `"10-50 employees"` compiles cleanly as `SOFT company_size`.
-   - *Workaround:* Always write `X-Y employees`.
-4. **Never start with conversational filler (`"Help us find..."`):**
-   - `"Help us find agency owners who need automation"` leaked `HARD person_location: USA` (from `"us"`) and `HARD company_type: Help us find agency`.
-   - *Workaround:* Start directly with the persona titles (`"Founders, Co-Founders, and Owners of..."`).
-
-*(Minor note: `ROLE_HINT` in `server/leadSearch/queryUnderstanding.ts` currently matches singular forms like `founder`/`owner`/`ceo` rather than plurals, so complexity logs may list `role`/`seniority` as missing even when plural titles are present.)*
+1. **Longest country name wins in multi-country lists (FIXED):**
+   - `resolveGeo()` in `server/leadSearch/queryUnderstanding.ts` now collects all matched countries sorted by earliest position in the brief (additive `countries?: string[]`), anchors on the first-stated country, and guards `"British Columbia"` and ambiguous `"Georgia"`.
+   - *Best practice:* Still keep to **2-3 countries** with your primary target country first so query budget stays focused.
+2. **First segment before `or` becomes the `HARD company_type` (MITIGATED BY DESIGN):**
+   - Still place your **complete primary noun phrase first** (e.g., `"ecommerce performance marketing agencies, Shopify Plus agencies"`) because `extractedCompanyTypes[0]` remains the primary phrase pinned by tests.
+3. **Only hyphenated headcount matched `company_size` (FIXED):**
+   - `sizeMatch` in `server/leadSearch/prospectContract.ts` now matches `"3 to 15 employees"`, en/em dashes, `"10-50"`, and `"20+ employees"` / `"staff"` / `"people"` without malformed alt text.
+4. **Conversational filler `"Help us find..."` leaked `USA` (FIXED):**
+   - `scanBriefGeoEntities()` in `server/leadSearch/prospectContract.ts` now enforces `PRONOUN_COLLISIONS` and `AMBIGUOUS_METRO_NAMES` guards matching `resolveGeo()`, and `ROLE_HINT`/`INDUSTRY_HINT`/`SENIORITY_HINT` accept plural forms.
+   - *Best practice:* Still start directly with persona titles (`"Founders, Co-Founders, and Owners of..."`) for the cleanest `company_type` phrase.
 
 ---
 
@@ -169,12 +165,12 @@ Run the exact same 35-word prompt on both engines with target `20`:
 Apex CRM isolates clausal tails (`who post about...`, `focused on...`, `scaling with...`, `using...`) as soft `signal` requirements instead of hard `company_type` constraints.
 - Test `"agencies using n8n and Supabase"` vs `"n8n automation agencies"` to see whether putting tooling in a soft tail improves recall without diluting fit quality.
 
-### Experiment H: Fix-and-Retest the 4 Parser Quirks
-If you want to push engine accuracy even further, patch these 4 items and re-run `npm run test:eval`:
-1. Add plural role forms (`founders`, `owners`, `ceos`, `vps`, `directors`) to `ROLE_HINT` in `server/leadSearch/queryUnderstanding.ts`.
-2. Support `"X to Y employees"` in `sizeMatch` in `server/leadSearch/prospectContract.ts` (currently only `X-Y employees`).
-3. Guard `buildDeterministicProspectContract()` against pronoun collisions (`"Help us..."` leaking `USA`) to match `resolveGeo()`.
-4. Align multi-country geo ordering between `resolveGeo()` and `buildDeterministicProspectContract()`.
+### Experiment H: Verify the Patched Parser Fixes (Done 2026-12-24)
+Items 1, 3, and 4 below are now patched and verified green via `npm run test:eval` (`13/13` pass):
+1. Plural forms (`founders`, `owners`, `ceos`, `vps`, `directors`) added to `ROLE_HINT`/`INDUSTRY_HINT`/`SENIORITY_HINT` in `server/leadSearch/queryUnderstanding.ts`.
+2. `"X to Y"`, en/em dash, and `"X+"` employees/staff/people supported in `sizeMatch` (`server/leadSearch/prospectContract.ts`).
+3. `PRONOUN_COLLISIONS` and `AMBIGUOUS_METRO_NAMES` guards added to `scanBriefGeoEntities()` (`server/leadSearch/prospectContract.ts`).
+4. Earliest-position multi-country anchoring (`countries?: string[]`) added to `resolveGeo()` (`server/leadSearch/queryUnderstanding.ts`).
 
 ---
 

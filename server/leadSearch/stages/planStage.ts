@@ -659,7 +659,10 @@ export async function executePlanStage(
     }
   }
 
-  planItems = enforceContractQueries(planItems, config.contract);
+  planItems = enforceContractQueries(planItems, config.contract).map((item) => ({
+    ...item,
+    query: dedupeRepeatedQueryPhrases(item.query),
+  }));
 
   // Reverse flywheel (ADR-0012): allow flywheel items to be injected whenever discoveredCompanies
   // (or signalCompanies) exist and flywheel slots are available, removing the strict
@@ -689,9 +692,11 @@ export async function executePlanStage(
   // Signal lane capping for person briefs:
   // Historical telemetry shows tavily|signal (380/382 zero-accepted) and
   // corroborate|signal (176/177 zero-accepted) burn credits without converting.
-  // Reallocate tavily/corroborate signal queries to person lane on person briefs,
-  // while keeping at most 1 signal query only on non-tavily/non-corroborate providers.
-  if (searchSpec?.requiresPerson === true) {
+  // Check both requiresPerson and mode === "person_first" (session 13b9e069 had
+  // requiresPerson undefined while mode was "person_first", leaking 7 dead signal runs).
+  const isPersonBrief =
+    searchSpec?.requiresPerson === true || searchSpec?.mode === "person_first";
+  if (isPersonBrief) {
     let signalCount = 0;
     let reallocatedCount = 0;
     for (const item of planItems) {
@@ -727,12 +732,14 @@ export async function executePlanStage(
     centroid: centroidEnabled ? quantizeBriefToCentroid(config.contract || briefText) : undefined,
   }));
 
-  if (searchSpec?.requiresPerson === true) {
+  if (isPersonBrief) {
     let signalTaskCount = 0;
     for (const task of rawTasks) {
       if (task.lane === "signal") {
+        const prov = String(task.providerPreference || "tavily").toLowerCase();
+        const isZeroYieldProvider = prov === "tavily" || prov === "corroborate";
         signalTaskCount++;
-        if (signalTaskCount > 1) {
+        if (isZeroYieldProvider || signalTaskCount > 1) {
           task.lane = "person";
         }
       }
@@ -1069,13 +1076,50 @@ export async function executePlanStage(
  * share of the previous round made broader persona queries unproductive.
  */
 const NON_COMPANY_FLYWHEEL_REGEX =
-  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
+  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|blog|partner\s+directory|solutions\s+partner|gtm\s+engineering|case\s+stud(?:y|ies)|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
+
+export function dedupeRepeatedQueryPhrases(query: string): string {
+  const cleaned = String(query || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return cleaned;
+  const tokens = cleaned.split(" ");
+  const norm = (t: string) => t.toLowerCase().replace(/^["']|["']$/g, "").replace(/s$/, "");
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const skip = tok === "OR" || tok === "AND" || tok === "-" || tok.startsWith("site:");
+    // Collapse immediate repeated 2-word phrase (e.g. "hiring SDR hiring SDRs" -> "hiring SDRs")
+    if (
+      !skip &&
+      out.length >= 2 &&
+      i + 1 < tokens.length &&
+      norm(out[out.length - 2]) === norm(tok) &&
+      norm(out[out.length - 1]) === norm(tokens[i + 1])
+    ) {
+      // Keep the longer/pluralized trailing variant when lengths differ.
+      if (tokens[i + 1].length > out[out.length - 1].length) {
+        out[out.length - 2] = tok;
+        out[out.length - 1] = tokens[i + 1];
+      }
+      i++;
+      continue;
+    }
+    // Collapse immediate repeated single word (e.g. "founder founder" -> "founder")
+    if (!skip && out.length >= 1 && norm(out[out.length - 1]) === norm(tok) && !tok.includes('"')) {
+      if (tok.length > out[out.length - 1].length) out[out.length - 1] = tok;
+      continue;
+    }
+    out.push(tok);
+  }
+  return out.join(" ");
+}
 
 export function isValidFlywheelCompany(company: string): boolean {
   const clean = String(company || "").trim();
   if (clean.length < 3 || clean.length > 50) return false;
   if (!/[a-zA-Z]/.test(clean)) return false;
   if (NON_COMPANY_FLYWHEEL_REGEX.test(clean)) return false;
+  // Reject unspaced all-lowercase handles like "steadythreadmedia" or "fraxngtm"
+  if (/^[a-z0-9]{11,}$/.test(clean)) return false;
   if (/^(?:founder|owner|ceo|director|consultant|manager|executive|engineer|lead|specialist)s?$/i.test(clean)) {
     return false;
   }

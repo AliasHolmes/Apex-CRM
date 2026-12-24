@@ -1651,6 +1651,24 @@ export async function executeDiscoverySession(
               }
             },
           });
+        const earlyCoalesceTarget = clampEnvInt("LEAD_EXTRACTION_COALESCE_TARGET", 6, 1, 12);
+        const earlyCoalesceMs = clampEnvInt("LEAD_EXTRACTION_COALESCE_MS", 600, 0, 5000);
+        let pendingEarlyFused: any[] = [];
+        let pendingEarlyRawKeys: string[] = [];
+        let earlyFlushTimer: ReturnType<typeof setTimeout> | null = null;
+        const flushEarlyExtractBuffer = () => {
+          if (earlyFlushTimer) {
+            clearTimeout(earlyFlushTimer);
+            earlyFlushTimer = null;
+          }
+          if (pendingEarlyFused.length === 0) return;
+          const batchFused = pendingEarlyFused;
+          const batchRawKeys = pendingEarlyRawKeys;
+          pendingEarlyFused = [];
+          pendingEarlyRawKeys = [];
+          earlyWaveRawKeys.set(batchFused, batchRawKeys);
+          earlyExtractPool.submit(batchFused);
+        };
         const onQuerySettled = async (batch: {
           items: any[];
           plans: any[];
@@ -1691,27 +1709,37 @@ export async function executeDiscoverySession(
               seenPersonIdentifiers.add(key);
             }
           }
-          earlyWaveRawKeys.set(fused, freshRawKeys);
-          earlyExtractPool.submit(fused);
+          pendingEarlyFused.push(...fused);
+          pendingEarlyRawKeys.push(...freshRawKeys);
+          if (pendingEarlyFused.length >= earlyCoalesceTarget || earlyCoalesceMs === 0) {
+            flushEarlyExtractBuffer();
+          } else if (!earlyFlushTimer) {
+            earlyFlushTimer = setTimeout(flushEarlyExtractBuffer, earlyCoalesceMs);
+          }
         };
 
         const searchStartedAt = Date.now();
-        const retrieveResult = await executeRetrieveStage(sessionCtx, {
-          round,
-          roundPlans,
-          queryRuns,
-          discoveryProviderMode,
-          brightDataSearchMode,
-          brightDataReady,
-          brightDataProviderDisabled,
-          brightDataTransportRetryAfter,
-          brightDataSearchRetryMax,
-          brightDataSearchRetryBaseDelayMs,
-          tavilyCapabilities,
-          brightDataCapabilities,
-          stats,
-          onQuerySettled,
-        });
+        let retrieveResult: Awaited<ReturnType<typeof executeRetrieveStage>>;
+        try {
+          retrieveResult = await executeRetrieveStage(sessionCtx, {
+            round,
+            roundPlans,
+            queryRuns,
+            discoveryProviderMode,
+            brightDataSearchMode,
+            brightDataReady,
+            brightDataProviderDisabled,
+            brightDataTransportRetryAfter,
+            brightDataSearchRetryMax,
+            brightDataSearchRetryBaseDelayMs,
+            tavilyCapabilities,
+            brightDataCapabilities,
+            stats,
+            onQuerySettled,
+          });
+        } finally {
+          flushEarlyExtractBuffer();
+        }
 
         // Let in-flight early waves finish before the final pass so two extractStage
         // runs never compete for the same candidate.

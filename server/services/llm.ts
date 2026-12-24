@@ -2029,7 +2029,14 @@ async function sendChatCompletionCore(
   const isReasoningCapable = REASONING_MODEL_REGEX.test(provider.model);
   const baseMaxTokens = options?.maxTokens !== undefined ? options.maxTokens : 4000;
   const stage = String(options?.metadata?.stage || "").toLowerCase();
-  const stageEffort = stage && TASK_REASONING_EFFORT[stage] ? TASK_REASONING_EFFORT[stage] : undefined;
+  const rawJudgeEffort = (process.env.LLM_JUDGE_REASONING_EFFORT || "").trim().toLowerCase();
+  const judgeEffortOverride =
+    stage === "judge" && (rawJudgeEffort === "low" || rawJudgeEffort === "medium" || rawJudgeEffort === "high")
+      ? (rawJudgeEffort as "low" | "medium" | "high")
+      : undefined;
+  const stageEffort =
+    judgeEffortOverride ??
+    (stage && TASK_REASONING_EFFORT[stage] ? TASK_REASONING_EFFORT[stage] : undefined);
   const effectiveReasoningEffort =
     options?.reasoningEffort ??
     stageEffort ??
@@ -2054,7 +2061,7 @@ async function sendChatCompletionCore(
   const stageFloor = (stage === "judge" && isReasoningCapable)
     ? judgeStageFloor
     : (stage === "contract" && isReasoningCapable)
-      ? 12_288
+      ? 6_144
       : 0;
   const effectiveMaxTokens =
     provider.id === "groq"
@@ -3520,8 +3527,12 @@ export async function openAIStructured<T>(
 
   const cacheEnabled = process.env.LLM_COMPLETION_CACHE !== "false";
   const stageKey = String(options?.metadata?.stage || "").toLowerCase();
+  const rawCacheJudgeEffort = (process.env.LLM_JUDGE_REASONING_EFFORT || "").trim().toLowerCase();
   const cacheReasoningEffort =
-    options?.reasoningEffort ?? (stageKey && TASK_REASONING_EFFORT[stageKey]) ?? "";
+    options?.reasoningEffort ??
+    (stageKey === "judge" && (rawCacheJudgeEffort === "low" || rawCacheJudgeEffort === "medium" || rawCacheJudgeEffort === "high")
+      ? rawCacheJudgeEffort
+      : (stageKey && TASK_REASONING_EFFORT[stageKey]) ?? "");
   // Base content is provider-agnostic; the per-provider hash is derived inside
   // the fallback operation so a Byesu response is never reused for Groq/OpenRouter.
   const cacheBaseContent = cacheEnabled

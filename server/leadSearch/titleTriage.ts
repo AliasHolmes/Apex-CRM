@@ -20,6 +20,7 @@ export const COMMON_IC_ROLE_PATTERNS =
   'devops engineer|site reliability engineer|sre|qa engineer|test engineer|product manager|' +
   'product leader|group product manager|associate product manager|apm|project manager|scrum master|' +
   'business analyst|partnership manager|alliances manager|' +
+  'growth\\s+manager|rev(?:enue\\s+)?ops\\s+manager|revenue\\s+operations\\s+and\\s+growth\\s+manager|marketing\\s+manager|digital\\s+marketing\\s+specialist|' +
   'principal\\s+(?:software\\s+|ai\\s+|ml\\s+|data\\s+|systems?\\s+|machine\\s+learning\\s+)?engineer|' +
   'principal\\s+product\\s+manager|principal\\s+architect|principal\\s+scientist|research\\s+scientist|applied\\s+scientist';
 

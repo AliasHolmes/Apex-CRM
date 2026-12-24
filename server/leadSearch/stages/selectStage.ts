@@ -10,6 +10,7 @@ import {
   buildScopeKey,
 } from '../adaptiveScheduler.js';
 import { effectiveScore as sharedEffectiveScore, boundedNumber } from '../sessionHelpers.js';
+import { normalizeDedupeValue, normalizeCompanyName } from '../../../src/utils/leadDedupe.js';
 import type { SessionContext, LeadQueryRunTracker } from '../pipelineTypes.js';
 import type { ProspectContract } from '../prospectContract.js';
 import type { SearchSpec } from '../searchSpec.js';
@@ -241,8 +242,13 @@ export async function executeSelectStage(
     logEvent(`Phase 5 complete: ${postIntentStats.succeeded} enriched, ${postIntentStats.cacheHits} cache hits, ${postIntentStats.noResults} no-results, ${postIntentStats.llmSkipped} skipped, ${postIntentStats.failed} failed.`);
   }
 
-  // 2. NOW run selection with fully enriched scores (all 4 Pareto dimensions active)
-  const finalLeads = selectDiversifiedLeads(qualifiedLeads, targetLimit, searchSpec.maxPerCompany);
+  // 2. Clean self-name-as-company noise and collapse same-company truncated-surname
+  //    near-duplicates (e.g. "Nick Konsta" vs "Nick Konstantinidis" at "Buzzlead")
+  //    before Pareto/MMR selection.
+  const sanitizedPool = sanitizeAndCollapseNearDuplicates(qualifiedLeads);
+
+  // NOW run selection with fully enriched scores (all 4 Pareto dimensions active)
+  const finalLeads = selectDiversifiedLeads(sanitizedPool, targetLimit, searchSpec.maxPerCompany);
 
   const finalLeadIds = new Set(
     finalLeads.map((l) => l.id || l.url || l.contactDetails?.linkedinUrl || l.fullName),
@@ -381,4 +387,63 @@ export async function executeSelectStage(
     finalLeads,
     leadsFound
   };
+}
+
+/**
+ * Strips self-name-as-company placeholders (without dropping valid executives)
+ * and collapses same-company near-duplicate person entries where first names
+ * match and one surname is a 4+-char prefix of the other (e.g. "Nick Konsta"
+ * vs "Nick Konstantinidis" at "Buzzlead").
+ */
+export function sanitizeAndCollapseNearDuplicates(leads: any[]): any[] {
+  if (!Array.isArray(leads) || leads.length === 0) return [];
+  for (const lead of leads) {
+    if (!lead) continue;
+    const normName = normalizeDedupeValue(lead.fullName || lead.profile?.fullName);
+    const compField = lead.currentCompany ?? lead.company;
+    const normComp = normalizeDedupeValue(compField);
+    if (normName && normComp && normName === normComp) {
+      if (lead.currentCompany) lead.currentCompany = "";
+      if (lead.company) lead.company = "";
+    }
+  }
+  const rankKeepPreference = (l: any): number => {
+    const verdictBonus = l?.judgmentInsight?.status === "qualified" ? 100 : 0;
+    const locBonus = String(l?.location || "").trim() ? 20 : 0;
+    const nameLen = String(l?.fullName || "").trim().length;
+    return verdictBonus + locBonus + sharedEffectiveScore(l) + Math.min(nameLen, 40) * 0.01;
+  };
+  const kept: any[] = [];
+  for (const cand of leads) {
+    if (!cand) continue;
+    const nameTokens = normalizeDedupeValue(cand.fullName || cand.profile?.fullName)
+      .split(/\s+/)
+      .filter(Boolean);
+    const normComp = normalizeCompanyName(cand.currentCompany || cand.company || cand.profile?.currentCompany);
+    if (nameTokens.length < 2 || !normComp) {
+      kept.push(cand);
+      continue;
+    }
+    const first = nameTokens[0];
+    const last = nameTokens[nameTokens.length - 1];
+    const matchIdx = kept.findIndex((existing) => {
+      const exComp = normalizeCompanyName(existing.currentCompany || existing.company || existing.profile?.currentCompany);
+      if (!exComp || exComp !== normComp) return false;
+      const exTokens = normalizeDedupeValue(existing.fullName || existing.profile?.fullName)
+        .split(/\s+/)
+        .filter(Boolean);
+      if (exTokens.length < 2 || exTokens[0] !== first) return false;
+      const exLast = exTokens[exTokens.length - 1];
+      if (exLast === last) return true;
+      const shorter = last.length <= exLast.length ? last : exLast;
+      const longer = last.length <= exLast.length ? exLast : last;
+      return shorter.length >= 4 && longer.startsWith(shorter);
+    });
+    if (matchIdx === -1) {
+      kept.push(cand);
+    } else if (rankKeepPreference(cand) > rankKeepPreference(kept[matchIdx])) {
+      kept[matchIdx] = cand;
+    }
+  }
+  return kept;
 }

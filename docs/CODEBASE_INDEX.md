@@ -242,8 +242,9 @@ Cross-cutting invariants:
   threshold tightens 20 -> 10 CRM leads, a CRM-saturation directive enters the strategist prompt,
   and 1-3 account-lane flywheel queries (`buildAccountFlywheelItems`) target signal-store accounts.
 - **Adaptive judge concurrency**: `min(8, max(FINALIST_JUDGE_CONCURRENCY, freePrimarySlots))`;
-  finalist judging defaults to 1-candidate micro-splits (`FINALIST_JUDGE_MICRO_BATCH_SIZE=1`) so deep
-  reasoning stays isolated to ~30-45s per call and rolling-pool early stopping keeps fine granularity.
+  calibrated in `.env` (2026-12-24) to `FINALIST_JUDGE_MICRO_BATCH_SIZE=3`,
+  `LLM_JUDGE_REASONING_EFFORT=medium`, `LLM_JUDGE_MIN_OUTPUT_FLOOR=10000` (code defaults remain
+  `high` / `20,000` when unset).
 - **Stage-boundary checkpoints** (`mining_sessions.checkpoint_json`, 512KB guard) power
   1-click resume; resume rebuilds `seenCandidateKeys` and _replaces_ checkpoint counters.
 - **Per-provider circuit breaker** with cooldown ladders, key rotation, and health probes.
@@ -262,12 +263,13 @@ Cross-cutting invariants:
 - `LEAD_SEARCH_MAX_ROUNDS` (`.env` = `"6"`) - authoritative round budget; the in-loop
   extension ceiling now defers to it when set (was hard-coded 10, which is how a run
   configured for 6 reached 10).
-- **Runtime concurrency** (`.env`): `OPENAI_CONCURRENT_SLOTS="8"`, `BYESU_CONCURRENT_SLOTS="8"`,
-  `LEAD_EXTRACTION_CONCURRENCY="8"`, `FINALIST_JUDGE_CONCURRENCY="8"`,
-  `FINALIST_JUDGE_MICRO_BATCH_SIZE="1"`, `LEAD_EXTRACTION_MAX_BLOCKS_PER_CHUNK="2"`.
-  Code fallback when unset is 4 slots (the shipped `.env.example` template sets 8 per ADR-0014/0016).
-  Slot counts are aligned across `.env` and `.env.example`; local overrides may differ on other keys
-  (e.g. the 2-block extraction chunk here vs. 3 in the template).
+- **Runtime concurrency & batching** (`.env`, updated 2026-12-24): `OPENAI_CONCURRENT_SLOTS="8"`,
+  `BYESU_CONCURRENT_SLOTS="8"`, `LEAD_EXTRACTION_CONCURRENCY="8"`, `FINALIST_JUDGE_CONCURRENCY="8"`,
+  `FINALIST_JUDGE_MICRO_BATCH_SIZE="3"`, `LEAD_EXTRACTION_MAX_BLOCKS_PER_CHUNK="3"`,
+  `LEAD_EXTRACTION_COALESCE_TARGET="6"`, `LEAD_EXTRACTION_COALESCE_MS="600"`,
+  `COMPANY_ATTRIBUTION_BATCH_SIZE="6"`, `LLM_JUDGE_REASONING_EFFORT="medium"`,
+  `LLM_JUDGE_MIN_OUTPUT_FLOOR="10000"`, `ENRICH_SHORTFALL_LEADS="false"`.
+  Code fallbacks preserve safe defaults when unset (`judge` effort `high`, floor `20,000`).
 - **ADR-0012/0013 streaming seams (graduated 2026-10-17)**: the on/off gates
   `LEAD_STREAMING_EXTRACTION` and `LEAD_PIPELINE_STREAMING_JUDGE` were hard-deleted; streaming
   is now unconditional. Remaining tunables: `LEAD_STREAMING_JUDGE_BATCH_TARGET` (default 3),
@@ -276,12 +278,12 @@ Cross-cutting invariants:
   retrieval reuse.
 - `LLM_MAX_RETRIES=0` is now honoured; a 429 falls through immediately with a 5s cooldown.
 - `BRIGHTDATA_SCRAPE_BATCH_MAX_URLS` clamped 1-5 (default 5) satisfying @brightdata/mcp schema.
-- `LEAD_SEARCH_TIMEOUT_MS=0` disables the 15-minute safety timeout.
+- `LEAD_SEARCH_TIMEOUT_MS="1800000"` enables a 30-minute safety timeout (0 disables).
 - `APEX_LLM_BRAIN="agent"` (committed `10c384b`, 9.22) reroutes `POST /find-leads` to the Agent Brain path.
 - `server/configValidation.ts` emits non-fatal boot warnings for misconfigurations.
 
-`featureFlags.ts` exposes 10 env-overridable flags (8 default-on; `LEAD_ADAPTIVE_REWARD_V2`
-and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off / shadow mode). Earlier graduated flags -
+`featureFlags.ts` exposes 10 env-overridable flags (8 default-on in code; `LEAD_ADAPTIVE_REWARD_V2`
+and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off in code and enabled `"true"` in `.env` as of 2026-12-24). Earlier graduated flags -
 now joined by the two streaming seams (2026-10-17) - live on as unconditional architectural
 invariants.
 
@@ -1197,6 +1199,14 @@ A whole-codebase audit (typecheck plus parallel read-only reviews of `server/db.
 - **Bright Data (`server/services/brightdata.ts`)**: a default state-event listener replaces the never-registered one, empty-body recovery forwards the abort signal, profile polling shares one deadline and is cancellable, and a 429 now marks the active token as rate-limited.
 - **Frontend**: the trace stage filter is derived from the `MiningPhase` union, CSV firmographic columns read `profile.companyAttribution`, the Bright Data call counter reads `searchAttempted`, `sanitizeLeads` preserves unknown `contactDetails` keys, and the client duplicate decision mirrors the server identity rule (including the B23 exemption).
 - **Tooling/docs**: `tsconfig.json` gained an explicit `include`/`exclude` (277 generated `dist/` files left the typecheck program), duplicate `test:all` / `lint` aliases were removed, `npm test` now includes `test/queryIntelligence.eval.ts`, `AGENTS.md` permits the repository's own `tsx`-backed test scripts, `HOST` and the Bright Data prefix conventions are documented, and `.tmp-asm-patch/` is gitignored.
+
+### 9.46 Session Efficiency Optimization Passes 1 & 2 (2026-12-24)
+
+Two empirically driven optimization passes grounded in 293 `mining_sessions`, 3,266 `llm_stage_logs`, and live benchmark session `13b9e069` (which cut wall time **2.60x** from `52.0m` to `20.0m`, LLM time **3.23x** from `122.7m` to `38.0m`, and LLM errors from `38/151` to **`0/125`** on `gemini-4-hydrogen-sonar`):
+
+- **Pass 1 (`a13cc2c`, 19 files)**: fixed `companyDomainLookup` camelCase Tavily params + `includeRawContent: false` across domain/post/Phase-4/rewrite Tavily calls; honored `ENRICH_SHORTFALL_LEADS=false` while preserving `shouldRunIntentEnrichment`; fixed `requirement_fail_digest` 2.7-6x inflation in `selectStage`; added `post_finalist_judge`/`agent_harness` to `TASK_REASONING_EFFORT` (`medium`); trimmed `stageFloor` (`strategist: 0`, `contract: 12,288 -> 6,144`, `judge: 20,000` default / env override); removed stray dead expression in `llm.ts`; fixed `llm_completion_cache` key to include reasoning effort; hoisted `agencyGuidance`/`tasteDemonstrations` above `Candidates:` in `finalistJudge`; fixed `judgeStage` overriding `COMPANY_ATTRIBUTION_BATCH_SIZE`; fixed `prospect_contract_cache` hashing before `crmDomains` mutation + policy/TTL check on `getRecentProspectContractByBrief`; unified replenishment cache keys via `buildRetrievalCacheKey`; replaced `earlyProcessedKeys.clear()` with per-wave `WeakMap`; fixed `liveRollingPool` `shouldStop` drain counter; added empty-body retry in `brightDataSearchBatch`; hardened `scanBriefGeoEntities`, `sizeMatch`, plural `queryUnderstanding` hints, earliest-country multi-country anchoring, `titleTriage` subordinate/medical-`MD` guards, `verification.ts` weak-IC snippet protection, `domainBlocklists` email providers, and `agentHarness`/`agentToolRegistry` compaction, checkpoint throttling, 60s dedupe cache, and parallel 5-query chunks.
+- **Pass 2 (session `13b9e069` follow-up, 6 files)**: added `LLM_JUDGE_REASONING_EFFORT` (`medium` in `.env`) and `LLM_JUDGE_MIN_OUTPUT_FLOOR` (`10000` in `.env`) with cache-key inclusion and `contract` floor trimmed to `6,144`; fixed `planStage` `signal`-lane reallocation to check `searchSpec.mode === "person_first"` in addition to `requiresPerson`, added `dedupeRepeatedQueryPhrases`, and expanded `NON_COMPANY_FLYWHEEL_REGEX` + concatenated lowercase handle filter; coalesced `onQuerySettled` -> `earlyExtractPool` waves (`LEAD_EXTRACTION_COALESCE_TARGET=6`, `LEAD_EXTRACTION_COALESCE_MS=600`) while keeping the `createLiveRollingPool<any[], void>` signature; bumped `companyAttribution` shared source text budget `9,600 -> 12,000` chars (`2,000` chars/co at batch size 6); added explicit manager/specialist IC titles to `COMMON_IC_ROLE_PATTERNS`; added `sanitizeAndCollapseNearDuplicates` in `selectStage` for self-name-as-company cleanup and same-company truncated-surname deduplication.
+- **Verification**: Pass 1 verified `1,500/1,504` full `npm test` + all 4 pinned-contract/ASCII fixes green (`brightdata-upgrade 61/61`, `enrichment 33/33`, `glyphs 1/1`); Pass 2 verified `typecheck` + `178/178` targeted tests (`eval 13`, `llm 55`, `hard-terms 57`, `scout 17`, `replay 2`, `enrichment 33`, `glyphs 1`) + helper assertions green.
 
 ## 10. Recommended next actions
 

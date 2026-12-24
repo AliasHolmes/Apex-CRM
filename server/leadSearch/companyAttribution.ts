@@ -466,7 +466,7 @@ export async function runGatedCompanyAttribution(
         // Scale source text allowance dynamically based on batch size (more context when fewer companies are in the batch)
         const dynamicSourceChars = Math.max(
           1200,
-          Math.floor(9600 / Math.max(1, batch.length)),
+          Math.floor(12000 / Math.max(1, batch.length)),
         );
         const truncatedText = first.sourceText
           .slice(0, dynamicSourceChars)

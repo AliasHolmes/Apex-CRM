@@ -11,6 +11,7 @@ import { resolveGeo, classifyQueryComplexity } from "../queryUnderstanding.js";
 import { isAgencyContract } from "../prospectContract.js";
 import { getIcpSpec, upsertIcpSpec, type StoredAccount, type StoredAccountFact } from "../../db.js";
 import type { CompanyBusinessModel } from "../companyAttribution.js";
+import { normalizeGeoCountry } from "./accountKey.js";
 
 export const ICP_COMPILER_VERSION = "icp-v1";
 
@@ -281,7 +282,9 @@ export async function compileIcpSpec(
       geoCountries: fallback.geoCountries.length > 0
         ? fallback.geoCountries
         : Array.isArray(compiled?.geoCountries)
-          ? compiled.geoCountries.map((s: any) => String(s).trim()).filter(Boolean)
+          ? compiled.geoCountries
+              .map((s: any) => normalizeGeoCountry(String(s || "")))
+              .filter((s: string | null): s is string => Boolean(s))
           : [],
       roleSeniorities: Array.isArray(compiled?.roleSeniorities)
         ? compiled.roleSeniorities.filter((s: any) => VALID_SENIORITIES.has(s))
@@ -314,19 +317,16 @@ function parseSizeBand(sizeBand?: string | null): { min: number; max?: number } 
 function countryMatches(specCountries: string[], actual?: string | null): boolean | null {
   if (specCountries.length === 0) return true;
   if (!actual) return null;
-  const norm = actual.trim().toLowerCase();
-  const alias = (s: string) => {
-    const l = s.trim().toLowerCase();
-    if (["us", "usa", "united states", "u.s."].includes(l)) return "us";
-    if (["uk", "united kingdom", "britain", "england", "scotland", "wales"].includes(l)) return "uk";
-    if (["ca", "canada"].includes(l)) return "ca";
-    if (["au", "australia"].includes(l)) return "au";
-    if (["de", "germany"].includes(l)) return "de";
-    if (["nl", "netherlands"].includes(l)) return "nl";
-    return l;
-  };
-  const actA = alias(norm);
-  return specCountries.some((c) => alias(c) === actA || norm.includes(c.toLowerCase()));
+  const normRaw = actual.trim().toLowerCase();
+  const actCanon = (normalizeGeoCountry(actual) || actual).trim().toLowerCase();
+  return specCountries.some((c) => {
+    const specCanon = (normalizeGeoCountry(c) || c).trim().toLowerCase();
+    return (
+      specCanon === actCanon ||
+      normRaw.includes(c.trim().toLowerCase()) ||
+      normRaw.includes(specCanon)
+    );
+  });
 }
 
 export function evaluateAccountAgainstIcp(

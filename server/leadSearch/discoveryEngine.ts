@@ -21,6 +21,9 @@ import {
   upsertProspectContractCache,
   readStoredCompanyDomains,
   getSavedSearchExcludeList,
+  readSavedSearchById,
+  markSavedSearchRun,
+  updateSavedSearchExcludeList,
   getSearchCacheEntry,
   upsertSearchCacheEntry,
 } from "../db.js";
@@ -115,6 +118,13 @@ import { executeSelectStage } from "./stages/selectStage.js";
 import { executePersistStage } from "./stages/persistStage.js";
 import { shadowEvaluateSession } from "./accountGraph/shadowEvaluator.js";
 import { executeAccountFirstDiscovery } from "./accountGraph/accountFirstEngine.js";
+import {
+  ensureAccountGraphSeeded,
+  extractExclusionKeysFromLeads,
+  mergeHybridLeads,
+  shouldRunAccountFirst,
+  syncClassicLeadsIntoAccountGraph,
+} from "./accountGraph/hybridCoordinator.js";
 import type {
   SessionConfig,
   PipelineSessionState,
@@ -697,91 +707,162 @@ export async function executeDiscoverySession(
         "No LLM API key configured. Add BYESU_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY to your .env file.",
       );
 
-    const targetLimit = stats.requested;
-    if (isFlagEnabled.accountFirstEngine() && !options.initialCheckpoint) {
+    const originalTargetLimit = stats.requested;
+    let targetLimit = originalTargetLimit;
+    let hybridPrefixLeads: Record<string, any>[] = [];
+    let hybridAfStats: Record<string, any> | null = null;
+    let hybridAfPersistence = {
+      createdCount: 0,
+      updatedCount: 0,
+      duplicateCount: 0,
+    };
+    const hybridFallbackEnabled = isFlagEnabled.accountHybridFallback();
+
+    if (
+      shouldRunAccountFirst({
+        initialCheckpoint: options.initialCheckpoint,
+        parentSessionId: options.parentSessionId,
+      })
+    ) {
+      ensureAccountGraphSeeded(logEvent);
       logEvent(
-        `[AccountFirst] Routing session ${sessionId} through SQL-first Account Graph engine (ACCOUNT_FIRST_ENGINE_ENABLED=true).`,
+        `[Hybrid] Running Account-First Graph phase for session ${sessionId} (target=${originalTargetLimit}, hybridFallback=${hybridFallbackEnabled}).`,
       );
-      const afResult = await executeAccountFirstDiscovery({
-        sessionId,
-        brief: query,
-        targetLimit,
-        signal: sessionAbortController.signal,
-        logEvent,
-      });
-      const mappedLeads = afResult.persistedLeads;
-      const shortfall = Math.max(0, targetLimit - mappedLeads.length);
-      const derivedStatus: "success" | "partial_success" =
-        mappedLeads.length >= targetLimit ? "success" : "partial_success";
-      const stopReason =
-        mappedLeads.length >= targetLimit ? "target_reached" : "exhausted";
-      const shortfallReason =
-        shortfall > 0
-          ? `Found ${mappedLeads.length}/${targetLimit} verified matches via Account-First Graph.`
-          : undefined;
-      const afStats = {
-        ...stats,
-        returned: mappedLeads.length,
-        persistedCount: mappedLeads.length,
-        persistenceStatus: "complete" as const,
-        createdCount: afResult.persistence.createdCount,
-        updatedCount: afResult.persistence.updatedCount,
-        duplicateCount: afResult.persistence.duplicateCount,
-        fulfillmentStatus: shortfall === 0 ? "complete" : "partial",
-        shortfall,
-        shortfallReason,
-        stopReason,
-        engine: "account_first",
-        icpId: afResult.icpId,
-        accountsFromGraph: afResult.accountsFromGraph,
-        accountsDiscovered: afResult.accountsDiscovered,
-        refereeCalls: afResult.refereeCalls,
-        externalSearchCalls: afResult.externalSearchCalls,
-      };
-      persistedCount = mappedLeads.length;
-      telemetry.finish("success", afStats);
-      const traceSummary = telemetry.getSummary();
-      const nowIso = new Date().toISOString();
-      safeInsertSearchLog({
-        id: sessionId,
-        timestamp: nowIso,
-        prompt: query,
-        generatedQueries: [],
-        status: derivedStatus as any,
-        errorMessage: "",
-        rawResultsCount: afResult.accountsFromGraph + afResult.accountsDiscovered,
-        leadsFound: mappedLeads.length,
-        detailedLogs: `${sessionLogs.join("\n")}\n\nSTATS_SUMMARY:\n${JSON.stringify(afStats, null, 2)}`,
-        debugLogs: JSON.stringify(debugLogs),
-        providerSummary: traceSummary.providerSummary,
-        costSummary: traceSummary.costSummary,
-        phaseTimeline: traceSummary.phaseTimeline,
-        schemaVersion: (traceSummary as any).schemaVersion || 1,
-      });
-      upsertMiningSession({
-        id: sessionId,
-        status: derivedStatus as any,
-        completedAt: nowIso,
-        errorMessage: null,
-        stats: afStats,
-        traceSummary,
-      });
-      return {
-        apiVersion: 1,
-        leads: mappedLeads,
-        persistence: afResult.persistence,
-        persistenceStatus: "complete",
-        stats: afStats,
-        traceSummary,
-        sandboxMode: false,
-        sessionId,
-        total: mappedLeads.length,
-        requestedLimit: targetLimit,
-        shortfall,
-        shortfallReason,
-        stopReason,
-        cancelled: false,
-      };
+      try {
+        const afResult = await executeAccountFirstDiscovery({
+          sessionId,
+          brief: query,
+          targetLimit: originalTargetLimit,
+          excludeList,
+          signal: sessionAbortController.signal,
+          logEvent,
+        });
+        const mappedLeads = afResult.persistedLeads;
+        const afStatsSummary = {
+          icpId: afResult.icpId,
+          accountsFromGraph: afResult.accountsFromGraph,
+          accountsDiscovered: afResult.accountsDiscovered,
+          leadsReturned: mappedLeads.length,
+          refereeCalls: afResult.refereeCalls,
+          externalSearchCalls: afResult.externalSearchCalls,
+        };
+
+        if (mappedLeads.length >= originalTargetLimit || !hybridFallbackEnabled) {
+          const shortfall = Math.max(0, originalTargetLimit - mappedLeads.length);
+          const derivedStatus: "success" | "partial_success" =
+            mappedLeads.length >= originalTargetLimit ? "success" : "partial_success";
+          const stopReason =
+            mappedLeads.length >= originalTargetLimit ? "target_reached" : "exhausted";
+          const shortfallReason =
+            shortfall > 0
+              ? `Found ${mappedLeads.length}/${originalTargetLimit} verified matches via Account-First Graph.`
+              : undefined;
+          const afStats = {
+            ...stats,
+            requested: originalTargetLimit,
+            returned: mappedLeads.length,
+            persistedCount: mappedLeads.length,
+            persistenceStatus: "complete" as const,
+            createdCount: afResult.persistence.createdCount,
+            updatedCount: afResult.persistence.updatedCount,
+            duplicateCount: afResult.persistence.duplicateCount,
+            fulfillmentStatus: shortfall === 0 ? "complete" : "partial",
+            shortfall,
+            shortfallReason,
+            stopReason,
+            engine: hybridFallbackEnabled ? "account_first" : "account_first_only",
+            ...afStatsSummary,
+            accountFirst: afStatsSummary,
+          };
+          persistedCount = mappedLeads.length;
+          telemetry.finish("success", afStats);
+          const traceSummary = telemetry.getSummary();
+          const nowIso = new Date().toISOString();
+          safeInsertSearchLog({
+            id: sessionId,
+            timestamp: nowIso,
+            prompt: query,
+            generatedQueries: [],
+            status: derivedStatus as any,
+            errorMessage: "",
+            rawResultsCount: afResult.accountsFromGraph + afResult.accountsDiscovered,
+            leadsFound: mappedLeads.length,
+            detailedLogs: `${sessionLogs.join("\n")}\n\nSTATS_SUMMARY:\n${JSON.stringify(afStats, null, 2)}`,
+            debugLogs: JSON.stringify(debugLogs),
+            providerSummary: traceSummary.providerSummary,
+            costSummary: traceSummary.costSummary,
+            phaseTimeline: traceSummary.phaseTimeline,
+            schemaVersion: (traceSummary as any).schemaVersion || 1,
+          });
+          upsertMiningSession({
+            id: sessionId,
+            status: derivedStatus as any,
+            completedAt: nowIso,
+            errorMessage: null,
+            stats: afStats,
+            traceSummary,
+          });
+          if (
+            typeof options.savedSearchId === "string" &&
+            readSavedSearchById(options.savedSearchId)
+          ) {
+            markSavedSearchRun(options.savedSearchId);
+            const afExclusions = extractExclusionKeysFromLeads(mappedLeads);
+            if (afExclusions.length > 0) {
+              updateSavedSearchExcludeList(options.savedSearchId, afExclusions);
+            }
+          }
+          return {
+            apiVersion: 1,
+            leads: mappedLeads,
+            persistence: afResult.persistence,
+            persistenceStatus: "complete",
+            stats: afStats,
+            traceSummary,
+            sandboxMode: false,
+            sessionId,
+            total: mappedLeads.length,
+            requestedLimit: originalTargetLimit,
+            shortfall,
+            shortfallReason,
+            stopReason,
+            cancelled: false,
+          };
+        }
+
+        // Partial result with hybrid fallback enabled: keep verified Account-First winners
+        // and cascade ONLY the remaining gap into the Classic pipeline.
+        hybridPrefixLeads = mappedLeads;
+        hybridAfPersistence = afResult.persistence;
+        hybridAfStats = afStatsSummary;
+        for (const lead of hybridPrefixLeads) {
+          if (lead?.id) persistedLeadIds.add(String(lead.id));
+        }
+        persistedCount = persistedLeadIds.size;
+        for (const key of extractExclusionKeysFromLeads(hybridPrefixLeads)) {
+          if (excludeList.length >= 5000) break;
+          excludeList.push(key);
+        }
+        const remaining = originalTargetLimit - hybridPrefixLeads.length;
+        targetLimit = remaining;
+        stats.requested = remaining;
+        (stats as any).engine = "hybrid";
+        (stats as any).accountFirst = hybridAfStats;
+        logEvent(
+          `[Hybrid] Account-First returned ${hybridPrefixLeads.length}/${originalTargetLimit} verified lead(s) (graph=${afResult.accountsFromGraph}, discovered=${afResult.accountsDiscovered}). Cascading remaining ${remaining} lead(s) to Classic pipeline.`,
+        );
+      } catch (afErr: any) {
+        if (
+          sessionAbortController.signal.aborted ||
+          afErr?.name === "AbortError" ||
+          String(afErr?.message || "").includes("cancelled")
+        ) {
+          throw afErr;
+        }
+        logEvent(
+          `[Hybrid] Account-First phase failed (falling back cleanly to Classic for full ${originalTargetLimit}): ${afErr?.message || afErr}`,
+        );
+      }
     }
     const rerankPoolMultiplier = process.env.LEAD_SEARCH_RERANK_POOL_MULTIPLIER
       ? Math.min(
@@ -3310,6 +3391,125 @@ export async function executeDiscoverySession(
       } catch (shadowErr: any) {
         logEvent(`[AccountGraph Shadow] non-fatal error: ${shadowErr?.message || shadowErr}`);
       }
+    }
+
+    // Feed Classic winners back into the Account Graph so every run compounds future SQL-first hits.
+    if (persistResult.mappedLeads.length > 0) {
+      try {
+        const syncSummary = await syncClassicLeadsIntoAccountGraph({
+          brief: query,
+          leads: persistResult.mappedLeads,
+          sessionId,
+          logEvent,
+        });
+        (stats as any).accountGraphSync = syncSummary;
+      } catch (syncErr: any) {
+        logEvent(`[Hybrid] Classic-to-Graph sync non-fatal error: ${syncErr?.message || syncErr}`);
+      }
+    }
+
+    if (hybridPrefixLeads.length > 0) {
+      const combinedLeads = mergeHybridLeads(
+        hybridPrefixLeads,
+        persistResult.mappedLeads,
+      );
+      const mergedPersistence = {
+        createdCount:
+          hybridAfPersistence.createdCount +
+          persistResult.result.persistence.createdCount,
+        updatedCount:
+          hybridAfPersistence.updatedCount +
+          persistResult.result.persistence.updatedCount,
+        duplicateCount:
+          hybridAfPersistence.duplicateCount +
+          persistResult.result.persistence.duplicateCount,
+      };
+      const shortfall = Math.max(0, originalTargetLimit - combinedLeads.length);
+      const derivedStatus: "success" | "partial_success" =
+        combinedLeads.length >= originalTargetLimit ? "success" : "partial_success";
+      const stopReason =
+        combinedLeads.length >= originalTargetLimit
+          ? "target_reached"
+          : stats.stopReason || "exhausted";
+      const shortfallReason =
+        shortfall > 0
+          ? `Found ${combinedLeads.length}/${originalTargetLimit} verified matches via Hybrid (Account-First: ${hybridPrefixLeads.length}, Classic: ${persistResult.mappedLeads.length}).`
+          : undefined;
+      const mergedStats = {
+        ...stats,
+        requested: originalTargetLimit,
+        returned: combinedLeads.length,
+        persistedCount: combinedLeads.length,
+        persistenceStatus: persistResult.persistenceStatus,
+        createdCount: mergedPersistence.createdCount,
+        updatedCount: mergedPersistence.updatedCount,
+        duplicateCount: mergedPersistence.duplicateCount,
+        fulfillmentStatus: shortfall === 0 ? "complete" : "partial",
+        shortfall,
+        shortfallReason,
+        stopReason,
+        engine: "hybrid",
+        accountFirst: hybridAfStats,
+        classicBackstopLeads: persistResult.mappedLeads.length,
+      };
+      persistedCount = combinedLeads.length;
+      const mergedNowIso = new Date().toISOString();
+      const traceSummary = persistResult.result.traceSummary;
+      safeInsertSearchLog({
+        id: sessionId,
+        timestamp: mergedNowIso,
+        prompt: query,
+        generatedQueries,
+        status: derivedStatus as any,
+        errorMessage: "",
+        rawResultsCount:
+          rawResultsCount +
+          Number(hybridAfStats?.accountsFromGraph || 0) +
+          Number(hybridAfStats?.accountsDiscovered || 0),
+        leadsFound: combinedLeads.length,
+        detailedLogs: `${sessionLogs.join("\n")}\n\nSTATS_SUMMARY:\n${JSON.stringify(mergedStats, null, 2)}`,
+        debugLogs: JSON.stringify(debugLogs),
+        providerSummary: traceSummary?.providerSummary,
+        costSummary: traceSummary?.costSummary,
+        phaseTimeline: traceSummary?.phaseTimeline,
+        schemaVersion: (traceSummary as any)?.schemaVersion || 1,
+      });
+      upsertMiningSession({
+        id: sessionId,
+        status: derivedStatus as any,
+        completedAt: mergedNowIso,
+        errorMessage: null,
+        stats: mergedStats,
+        traceSummary,
+      });
+      if (
+        typeof options.savedSearchId === "string" &&
+        readSavedSearchById(options.savedSearchId)
+      ) {
+        const afExclusions = extractExclusionKeysFromLeads(hybridPrefixLeads);
+        if (afExclusions.length > 0) {
+          updateSavedSearchExcludeList(options.savedSearchId, afExclusions);
+        }
+      }
+      logEvent(
+        `[Hybrid] Session ${sessionId} complete: ${combinedLeads.length}/${originalTargetLimit} total (Account-First=${hybridPrefixLeads.length}, Classic=${persistResult.mappedLeads.length}).`,
+      );
+      return {
+        apiVersion: 1,
+        leads: combinedLeads,
+        persistence: mergedPersistence,
+        persistenceStatus: persistResult.persistenceStatus,
+        stats: mergedStats,
+        traceSummary,
+        sandboxMode: false,
+        sessionId,
+        total: combinedLeads.length,
+        requestedLimit: originalTargetLimit,
+        shortfall,
+        shortfallReason,
+        stopReason,
+        cancelled: false,
+      };
     }
 
     persistedCount = persistResult.persistedCount;

@@ -14,6 +14,8 @@ import {
   PUBLIC_EMAIL_DOMAINS,
 } from "../domainBlocklists.js";
 import { ALL_KNOWN_METROS, AMBIGUOUS_METRO_NAMES } from "../prospectContract.js";
+import { canonicalCountryLabel } from "../geo.js";
+import { resolveGeo } from "../queryUnderstanding.js";
 import {
   normalizeCompanyName,
   normalizeDedupeValue,
@@ -213,4 +215,103 @@ export function resolveCanonicalAccountKey(input: {
     displayName: usableDisplay,
     hqCountry,
   };
+}
+
+export const KNOWN_TOOL_KEYS: ReadonlySet<string> = new Set([
+  "clay",
+  "instantly",
+  "smartlead",
+  "hubspot",
+  "salesforce",
+  "n8n",
+  "zapier",
+  "supabase",
+  "shopify",
+  "klaviyo",
+  "notion",
+  "airtable",
+  "quickbooks",
+  "sap",
+  "epic",
+  "clio",
+  "apollo",
+  "make",
+  "langgraph",
+  "python",
+]);
+
+const SUBDOMAIN_LEGACY_LABELS: Record<string, string> = {
+  US: "USA",
+  GB: "UK",
+  UK: "UK",
+};
+
+const NON_COUNTRY_SUBDOMAINS = new Set(["WW", "EU", "EZ", "UN", "QO", "XA", "XB", "ZZ"]);
+const regionDisplayNames = new Intl.DisplayNames(["en"], { type: "region" });
+
+/**
+ * Single source of truth for normalizing legacy business_model labels across
+ * backfill, hybrid sync, and Account-First graph writes.
+ */
+export function normalizeBusinessModelLabel(raw: unknown): string | null {
+  const val = String(raw || "").trim().toLowerCase();
+  if (!val || val === "unverified" || val === "unrelated" || val === "unknown") {
+    return null;
+  }
+  if (val === "client_services_agency" || val === "agency" || val === "b2b_agency") {
+    return "b2b_services";
+  }
+  if (val === "software_saas" || val === "saas") {
+    return "software_product";
+  }
+  return val;
+}
+
+/**
+ * Maps ISO 2-letter codes (e.g. "IE", "FR", "GB", "US"), aliases, and full names
+ * onto geo.ts canonical labels ("USA", "UK", "Ireland", "France", ...).
+ */
+export function normalizeGeoCountry(raw?: string | null): string | null {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return null;
+  const upper = trimmed.toUpperCase();
+  if (/^[A-Z]{2}$/.test(upper) && !NON_COUNTRY_SUBDOMAINS.has(upper)) {
+    if (SUBDOMAIN_LEGACY_LABELS[upper]) return SUBDOMAIN_LEGACY_LABELS[upper];
+    try {
+      const display = regionDisplayNames.of(upper);
+      if (display && display !== upper) return display;
+    } catch {
+      // fall through to canonicalCountryLabel
+    }
+  }
+  const direct = canonicalCountryLabel(trimmed);
+  if (direct) return direct;
+  return trimmed;
+}
+
+/**
+ * Infers a canonical country label from a person/company location string,
+ * falling back to the xx.linkedin.com regional subdomain when available.
+ */
+export function inferCountryFromLocationOrLinkedIn(
+  location?: string | null,
+  linkedinUrl?: string | null,
+): string | null {
+  const loc = String(location || "").trim();
+  if (loc) {
+    if (
+      /\b(?:new\s+jersey|jersey\s+city|new\s+york|san\s+francisco|los\s+angeles|austin|chicago|boston|seattle|miami|dallas|denver|atlanta|houston|phoenix)\b/i.test(loc) &&
+      !/\b(?:uk|united\s+kingdom|canada|australia)\b/i.test(loc)
+    ) {
+      return "USA";
+    }
+    const geo = resolveGeo(loc);
+    if (geo.countryAnchor) return geo.countryAnchor;
+  }
+  const li = String(linkedinUrl || "").trim();
+  const sub = li.match(/^https?:\/\/([a-z]{2})\.linkedin\.com/i)?.[1]?.toUpperCase();
+  if (sub && !NON_COUNTRY_SUBDOMAINS.has(sub)) {
+    return normalizeGeoCountry(sub);
+  }
+  return null;
 }

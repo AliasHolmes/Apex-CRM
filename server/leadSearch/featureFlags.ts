@@ -83,7 +83,15 @@ export const isFlagEnabled = {
 
   /**
    * Account-First Redesign Phase 2: route discovery through SQL-first Account Graph engine.
-   * Default OFF; enable via ACCOUNT_FIRST_ENGINE_ENABLED=true.
+   * Default ON; disable via ACCOUNT_FIRST_ENGINE_ENABLED=false.
    */
-  accountFirstEngine: () => readFlag('ACCOUNT_FIRST_ENGINE_ENABLED', false),
+  accountFirstEngine: () => readFlag('ACCOUNT_FIRST_ENGINE_ENABLED', true),
+
+  /**
+   * Hybrid Cascade Backstop: when Account-First returns fewer leads than targetLimit
+   * (or errors unexpectedly), cascade ONLY the remaining gap into the Classic pipeline
+   * and sync Classic winners back into the Account Graph.
+   * Default ON; disable via ACCOUNT_HYBRID_FALLBACK_ENABLED=false.
+   */
+  accountHybridFallback: () => readFlag('ACCOUNT_HYBRID_FALLBACK_ENABLED', true),
 };

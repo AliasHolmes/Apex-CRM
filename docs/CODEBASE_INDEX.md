@@ -284,17 +284,17 @@ Cross-cutting invariants:
 - `APEX_LLM_BRAIN="agent"` (committed `10c384b`, 9.22) reroutes `POST /find-leads` to the Agent Brain path.
 - `server/configValidation.ts` emits non-fatal boot warnings for misconfigurations.
 
-`featureFlags.ts` exposes 12 env-overridable flags (8 default-on in code; `LEAD_ADAPTIVE_REWARD_V2`
-and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off in code and enabled `"true"` in `.env` as of 2026-12-24;
-`ACCOUNT_GRAPH_SHADOW_ENABLED` and `ACCOUNT_FIRST_ENGINE_ENABLED` default-off in code for the Schema v32
-Account-First Entity Graph rollout). Earlier graduated flags -
+`featureFlags.ts` exposes 13 env-overridable flags (10 default-on in code including
+`ACCOUNT_FIRST_ENGINE_ENABLED` and `ACCOUNT_HYBRID_FALLBACK_ENABLED` for the Schema v32 Hybrid Cascade;
+`LEAD_ADAPTIVE_REWARD_V2` and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off in code and enabled `"true"`
+in `.env` as of 2026-12-24; `ACCOUNT_GRAPH_SHADOW_ENABLED` remains default-off in code). Earlier graduated flags -
 now joined by the two streaming seams (2026-10-17) - live on as unconditional architectural
 invariants.
 
 ## 7. Test suite
 
-216 top-level `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (221 files in `test/` as of 2026-12-27; `npm test` runs the `.test.ts` files and the eval file). Last verified full `tsx` run (2026-12-27, Schema v32):
-**1,514 pass / 0 fail**, exit 0 across **213 suites** (including `accountGraphSchema`, `icpSpecEvaluator`, `factCardExtractor`, and `accountFirstEngine`). Historical baselines (`1,385/0` on 2026-11-04, `1,287/0`, `1,370/0`, `1,381/0`, and `1,064/13` at `b60a6dc`) predate Schema v32. Composition:
+217 top-level `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (222 files in `test/` as of 2026-12-27; `npm test` runs the `.test.ts` files and the eval file). Last verified full `tsx` run (2026-12-27, Schema v32 Hybrid Cascade):
+**1,520 pass / 0 fail**, exit 0 across **213 suites** (including `accountGraphSchema`, `icpSpecEvaluator`, `factCardExtractor`, `accountFirstEngine`, and `hybridEngine`). Historical baselines (`1,514/0`, `1,385/0` on 2026-11-04, `1,287/0`, `1,370/0`, `1,381/0`, and `1,064/13` at `b60a6dc`) predate Hybrid Cascade. Composition:
 
 - **Query & intelligence eval**: `queryIntelligence.eval` (13 tests over 30 gold briefs,
   pronoun-collision guard G21, plural-persona extraction G22, city-only geo anchoring G24,
@@ -1218,6 +1218,15 @@ Added the additive, default-OFF Account-First architecture designed to invert st
 - **6 new modules (`server/leadSearch/accountGraph/`)**: `accountKey.ts` (root-domain/canonical-name keying + city/directory/platform blocklist incl. `openai.com`, `n8n.io`, `revenuebase`, `Dublin`), `backfill.ts` (idempotent legacy migration; dry-run on copied live DB linked `5,524 / 5,986` = **`92.3%`** leads vs `32.5%` exact-name match, created `9,471` accounts and `12,046` facts, preserved all CRM workflows, vacuumed `318.0 -> 117.0 MB`), `icpSpec.ts` (1-call compiler + `0ms` predicate evaluator with discriminative `0-10` scores), `factCardExtractor.ts` (zero-thinking `disableThinking: true`, `maxTokens <= 600` Company/Person Fact Cards + quote verification + escalation referee), `shadowEvaluator.ts` (non-invasive agreement/escalation telemetry), and `accountFirstEngine.ts` (SQL-first Phase A -> People-inside-winning-accounts Phase B, canonical `mapCandidateToPersistedLead` + ADR-0015 grounded `qualification.requirements[].evidenceQuote`).
 - **Gateway, engine & API integration**: `llm.ts` adds optional `disableThinking?: boolean` / `reasoningEffort: "none"` (bypassing `stageFloor`/`reasoningAllowance`, setting `X-OmniRoute-Strip-Reasoning: true`, and isolating `llm_completion_cache` under `"none"`); `featureFlags.ts` adds default-OFF `ACCOUNT_GRAPH_SHADOW_ENABLED` and `ACCOUNT_FIRST_ENGINE_ENABLED`; `discoveryEngine.ts` wires flag-gated dispatch (full `search_logs`/`mining_sessions`/`persistStage` parity) + non-fatal post-judge shadow hook; `server/routes/api.ts` adds `GET /api/accounts`, `GET /api/accounts/:accountId` (HTTP `400` on malformed URI), `GET /api/icp-specs`, and `GET /api/icp-specs/:icpId/matches` with safe bounded `limit` parsing.
 - **Verification**: 4 new test files (`accountGraphSchema`, `icpSpecEvaluator`, `factCardExtractor`, `accountFirstEngine`); schema version pins updated `31 -> 32` in `schemaV26.test.ts` and `engineRemediationWiring.test.ts`. `npm run typecheck`, `npm run test:glyphs`, and full `npm test` (**`1,514 pass / 0 fail`** across **213 suites**) all green.
+
+### 9.48 Default-ON Hybrid Cascade, Expanded Live Backfill & Harmony Audit (2026-12-27)
+
+Promoted Account-First to run ON by default in a two-phase Hybrid Cascade with the Classic pipeline, hydrated the live Schema v32 database from all historical sessions and prospects, and resolved cross-module harmony mismatches:
+
+- **Default-ON Hybrid Cascade (`featureFlags.ts`, `hybridCoordinator.ts`, `accountFirstEngine.ts`, `discoveryEngine.ts`)**: `ACCOUNT_FIRST_ENGINE_ENABLED` and `ACCOUNT_HYBRID_FALLBACK_ENABLED` both default to `true`. Account-First runs first (lazily seeding once when `accounts` is empty and `company_profiles` has rows, honoring `excludeList`); any shortfall cascades ONLY the remaining gap into Classic with exact `linkedin:`/`email:` exclusions, merging results (`engine: "hybrid"`, `stopReason: "target_reached"` on full hit, updating `savedSearchId` exclusions). Multi-turn `parentSessionId` deltas and `initialCheckpoint` resumes route directly to Classic. Classic winners sync back into `accounts`, `account_facts`, `leads.account_id`, and `match_scores` without downgrading verified accounts, mutating blocked accounts, or touching CRM workflow fields.
+- **Expanded live backfill (`backfill.ts`) & hydrated DB**: Ingests `company_profiles`, `company_attribution_verdicts`, clean recurring `discovered_companies` (fixed concatenated `normalized_name` false-blocks, `signal_count >= 2` for net-new provisional rows), lead `companyAttribution`/`techStackHints`/`careerSignals`, inferred canonical `hq_country`, historical `mining_sessions`/`search_logs` prompts (`icp_specs`), and checkpoint/recent `match_scores`. Live `.apex-data/apex-crm.sqlite` migrated cleanly `v31 -> v32` (`PRAGMA integrity_check: ok`): `9,817` accounts (`6,092` verified, `3,993` with `hq_country`), `15,911` facts, `5,527 / 5,986` (`92.3%`) linked leads, `185` compiled `icp_specs`, `13,315` warm `match_scores`; all CRM workflow fields unchanged.
+- **Cross-module harmony fixes (`accountKey.ts`, `icpSpec.ts`, `db.ts`, `hybridCoordinator.ts`, `backfill.ts`)**: Centralized `normalizeBusinessModelLabel`, `normalizeGeoCountry`, `inferCountryFromLocationOrLinkedIn` (handling US cities/states incl. New Jersey/Jersey City and ISO LinkedIn subdomains), and `KNOWN_TOOL_KEYS` in `accountKey.ts`; fixed `countryMatches` false hard-fails on non-6 countries (`IE`, `FR`, `NZ`, etc.); expanded US/UK aliases in `queryAccountsForIcp`; updated `syncClassicLeadsIntoAccountGraph` to normalize `client_services_agency` -> `b2b_services`, handle both array- and object-shaped `companyIntentEvidence.buyingSignals`, and sync `techStackHints`/`careerSignals`/`hqCountry`.
+- **Verification**: Added `test/hybridEngine.test.ts` (6 tests covering flags, dedupe/merge, lazy seed, non-downgrading sync, `excludeList`, and harmony fixes). `npm run typecheck`, `npm run test:glyphs`, and full `npm test` (**`1,520 pass / 0 fail`** across **213 suites**) all green.
 
 ## 10. Recommended next actions
 

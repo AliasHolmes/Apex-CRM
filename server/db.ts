@@ -6524,8 +6524,27 @@ export function queryAccountsForIcp(params: {
     args.push(...params.excludedBusinessModels);
   }
   if (params.countries && params.countries.length > 0) {
-    clauses.push(`(hq_country IS NULL OR UPPER(hq_country) IN (${params.countries.map(() => "UPPER(?)").join(",")}))`);
-    args.push(...params.countries);
+    const expanded = new Set<string>();
+    for (const raw of params.countries) {
+      const clean = String(raw || "").trim();
+      if (!clean) continue;
+      expanded.add(clean);
+      const lower = clean.toLowerCase();
+      if (["us", "usa", "united states", "united states of america", "u.s."].includes(lower)) {
+        expanded.add("USA");
+        expanded.add("US");
+        expanded.add("United States");
+      } else if (["uk", "gb", "united kingdom", "great britain", "britain", "england", "scotland", "wales"].includes(lower)) {
+        expanded.add("UK");
+        expanded.add("GB");
+        expanded.add("United Kingdom");
+      }
+    }
+    const countryList = Array.from(expanded);
+    if (countryList.length > 0) {
+      clauses.push(`(hq_country IS NULL OR UPPER(hq_country) IN (${countryList.map(() => "UPPER(?)").join(",")}))`);
+      args.push(...countryList);
+    }
   }
   const lim = Math.min(Math.max(Number(params.limit) || 100, 1), 500);
   args.push(lim);

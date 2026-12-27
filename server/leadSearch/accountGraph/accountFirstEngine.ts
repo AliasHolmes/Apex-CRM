@@ -31,7 +31,11 @@ import {
 import { canonicalLinkedInIdentity } from "../../services/linkedinEvidence.js";
 import { sanitizeAndCollapseNearDuplicates } from "../stages/selectStage.js";
 import { mapCandidateToPersistedLead } from "../leadMapping.js";
-import { extractRootDomain, resolveCanonicalAccountKey } from "./accountKey.js";
+import {
+  extractRootDomain,
+  inferCountryFromLocationOrLinkedIn,
+  resolveCanonicalAccountKey,
+} from "./accountKey.js";
 import {
   compileIcpSpec,
   evaluateAccountAgainstIcp,
@@ -61,6 +65,7 @@ export type AccountFirstOptions = {
   sessionId: string;
   brief: string;
   targetLimit: number;
+  excludeList?: string[];
   useLlmCompiler?: boolean;
   persistLeads?: boolean;
   signal?: AbortSignal;
@@ -236,6 +241,24 @@ export async function executeAccountFirstDiscovery(
 
   // Phase B: Resolve decision-makers strictly inside winning account_ids
   const existingKeys = readExistingIdentityKeys();
+  const excludedNames = new Set<string>();
+  for (const rawEx of options.excludeList || []) {
+    const trimmed = String(rawEx || "").trim();
+    if (!trimmed) continue;
+    const liEx = canonicalLinkedInIdentity(trimmed);
+    if (liEx) {
+      existingKeys.add(liEx);
+      continue;
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower.startsWith("linkedin:") || lower.startsWith("email:")) {
+      existingKeys.add(lower);
+    } else if (lower.includes("@")) {
+      existingKeys.add(`email:${lower}`);
+    } else {
+      excludedNames.add(lower.replace(/\s+/g, " "));
+    }
+  }
   const seenLi = new Set<string>();
   const collected: any[] = [];
   const matchScoreRows: Parameters<typeof upsertMatchScoresBatch>[0] = [];
@@ -266,14 +289,14 @@ export async function executeAccountFirstDiscovery(
 
       const parsed = parseLinkedInSnippet(hit.title, hit.content);
       if (!parsed.fullName) continue;
+      if (excludedNames.has(parsed.fullName.toLowerCase().replace(/\s+/g, " ").trim())) continue;
       const quickSeniority = classifyTitleToSeniority(parsed.headline);
       let personCard: PersonFactCard;
       if (quickSeniority !== "unknown") {
-        const urlSubdomainCountry = hit.url.match(/^https?:\/\/([a-z]{2})\.linkedin\.com/i)?.[1]?.toUpperCase();
         const inferredCountry =
-          urlSubdomainCountry && urlSubdomainCountry !== "WW"
-            ? urlSubdomainCountry
-            : acc.hqCountry || undefined;
+          inferCountryFromLocationOrLinkedIn(parsed.headline, hit.url) ||
+          acc.hqCountry ||
+          undefined;
         personCard = {
           fullName: parsed.fullName,
           roleSeniority: quickSeniority,

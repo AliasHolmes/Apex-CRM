@@ -7,10 +7,10 @@ import {
 
 const later = new Date(Date.now() + 400 * 24 * 3600 * 1000);
 
-test('creates the v26 tables and columns (schema now at v31)', () => {
+test('creates the v26 tables and columns (schema now at v32)', () => {
   const db = getLeadsDb();
-  assert.equal(LATEST_SCHEMA_VERSION, 31);
-  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 31);
+  assert.equal(LATEST_SCHEMA_VERSION, 32);
+  assert.equal((db.prepare('PRAGMA user_version').get() as any).user_version, 32);
   for (const table of ['company_profiles', 'company_attribution_verdicts']) {
     assert.ok(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(table), table);
   }

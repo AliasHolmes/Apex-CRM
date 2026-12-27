@@ -59,6 +59,12 @@ import {
   recordLeadOutcome,
   readProviderUsage,
   readEngineMetrics,
+  listAccounts,
+  getAccountById,
+  getAccountFacts,
+  readLeadsByAccountId,
+  listIcpSpecs,
+  readMatchScoresByIcp,
 } from "../db.js";
 import {
   hasOpenAIKey,
@@ -3066,6 +3072,72 @@ Answer the user's question about their CRM pipeline, leads, outreach strategy, o
   } catch (error: any) {
     console.error("Error in Copilot Chat:", error);
     res.status(500).json({ error: "Chat generation failed." });
+  }
+});
+
+// =============================================================================
+// Schema v32: Additive Account-First Entity Graph & Match Scores Endpoints
+// =============================================================================
+
+const parseSafeRouteLimit = (raw: unknown, fallback: number, max: number): number => {
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), max) : fallback;
+};
+
+router.get("/accounts", (req, res) => {
+  try {
+    const accounts = listAccounts({
+      businessModel: typeof req.query.businessModel === "string" ? req.query.businessModel : undefined,
+      hqCountry: typeof req.query.country === "string" ? req.query.country : undefined,
+      orgStatus: typeof req.query.orgStatus === "string" ? req.query.orgStatus : undefined,
+      limit: parseSafeRouteLimit(req.query.limit, 100, 500),
+    });
+    res.json({ apiVersion: 1, accounts, count: accounts.length });
+  } catch (error: any) {
+    console.error("GET /api/accounts failed:", error);
+    res.status(500).json({ apiVersion: 1, error: "Failed to list accounts." });
+  }
+});
+
+router.get("/accounts/:accountId", (req, res) => {
+  let accountId = "";
+  try {
+    accountId = decodeURIComponent(String(req.params.accountId || ""));
+  } catch {
+    return res.status(400).json({ apiVersion: 1, error: "Malformed accountId." });
+  }
+  try {
+    const account = getAccountById(accountId);
+    if (!account) {
+      return res.status(404).json({ apiVersion: 1, error: "Account not found." });
+    }
+    const facts = getAccountFacts(account.accountId);
+    const leads = readLeadsByAccountId(account.accountId, 50);
+    res.json({ apiVersion: 1, account, facts, leads });
+  } catch (error: any) {
+    console.error("GET /api/accounts/:accountId failed:", error);
+    res.status(500).json({ apiVersion: 1, error: "Failed to load account." });
+  }
+});
+
+router.get("/icp-specs", (req, res) => {
+  try {
+    const specs = listIcpSpecs(parseSafeRouteLimit(req.query.limit, 50, 200));
+    res.json({ apiVersion: 1, icpSpecs: specs, count: specs.length });
+  } catch (error: any) {
+    console.error("GET /api/icp-specs failed:", error);
+    res.status(500).json({ apiVersion: 1, error: "Failed to list ICP specs." });
+  }
+});
+
+router.get("/icp-specs/:icpId/matches", (req, res) => {
+  try {
+    const icpId = String(req.params.icpId || "");
+    const matches = readMatchScoresByIcp(icpId, parseSafeRouteLimit(req.query.limit, 200, 1000));
+    res.json({ apiVersion: 1, icpId, matches, count: matches.length });
+  } catch (error: any) {
+    console.error("GET /api/icp-specs/:icpId/matches failed:", error);
+    res.status(500).json({ apiVersion: 1, error: "Failed to load ICP matches." });
   }
 });
 

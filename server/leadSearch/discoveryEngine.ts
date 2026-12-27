@@ -113,6 +113,8 @@ import {
 import { createLiveRollingPool } from "./liveRollingPool.js";
 import { executeSelectStage } from "./stages/selectStage.js";
 import { executePersistStage } from "./stages/persistStage.js";
+import { shadowEvaluateSession } from "./accountGraph/shadowEvaluator.js";
+import { executeAccountFirstDiscovery } from "./accountGraph/accountFirstEngine.js";
 import type {
   SessionConfig,
   PipelineSessionState,
@@ -696,6 +698,91 @@ export async function executeDiscoverySession(
       );
 
     const targetLimit = stats.requested;
+    if (isFlagEnabled.accountFirstEngine() && !options.initialCheckpoint) {
+      logEvent(
+        `[AccountFirst] Routing session ${sessionId} through SQL-first Account Graph engine (ACCOUNT_FIRST_ENGINE_ENABLED=true).`,
+      );
+      const afResult = await executeAccountFirstDiscovery({
+        sessionId,
+        brief: query,
+        targetLimit,
+        signal: sessionAbortController.signal,
+        logEvent,
+      });
+      const mappedLeads = afResult.persistedLeads;
+      const shortfall = Math.max(0, targetLimit - mappedLeads.length);
+      const derivedStatus: "success" | "partial_success" =
+        mappedLeads.length >= targetLimit ? "success" : "partial_success";
+      const stopReason =
+        mappedLeads.length >= targetLimit ? "target_reached" : "exhausted";
+      const shortfallReason =
+        shortfall > 0
+          ? `Found ${mappedLeads.length}/${targetLimit} verified matches via Account-First Graph.`
+          : undefined;
+      const afStats = {
+        ...stats,
+        returned: mappedLeads.length,
+        persistedCount: mappedLeads.length,
+        persistenceStatus: "complete" as const,
+        createdCount: afResult.persistence.createdCount,
+        updatedCount: afResult.persistence.updatedCount,
+        duplicateCount: afResult.persistence.duplicateCount,
+        fulfillmentStatus: shortfall === 0 ? "complete" : "partial",
+        shortfall,
+        shortfallReason,
+        stopReason,
+        engine: "account_first",
+        icpId: afResult.icpId,
+        accountsFromGraph: afResult.accountsFromGraph,
+        accountsDiscovered: afResult.accountsDiscovered,
+        refereeCalls: afResult.refereeCalls,
+        externalSearchCalls: afResult.externalSearchCalls,
+      };
+      persistedCount = mappedLeads.length;
+      telemetry.finish("success", afStats);
+      const traceSummary = telemetry.getSummary();
+      const nowIso = new Date().toISOString();
+      safeInsertSearchLog({
+        id: sessionId,
+        timestamp: nowIso,
+        prompt: query,
+        generatedQueries: [],
+        status: derivedStatus as any,
+        errorMessage: "",
+        rawResultsCount: afResult.accountsFromGraph + afResult.accountsDiscovered,
+        leadsFound: mappedLeads.length,
+        detailedLogs: `${sessionLogs.join("\n")}\n\nSTATS_SUMMARY:\n${JSON.stringify(afStats, null, 2)}`,
+        debugLogs: JSON.stringify(debugLogs),
+        providerSummary: traceSummary.providerSummary,
+        costSummary: traceSummary.costSummary,
+        phaseTimeline: traceSummary.phaseTimeline,
+        schemaVersion: (traceSummary as any).schemaVersion || 1,
+      });
+      upsertMiningSession({
+        id: sessionId,
+        status: derivedStatus as any,
+        completedAt: nowIso,
+        errorMessage: null,
+        stats: afStats,
+        traceSummary,
+      });
+      return {
+        apiVersion: 1,
+        leads: mappedLeads,
+        persistence: afResult.persistence,
+        persistenceStatus: "complete",
+        stats: afStats,
+        traceSummary,
+        sandboxMode: false,
+        sessionId,
+        total: mappedLeads.length,
+        requestedLimit: targetLimit,
+        shortfall,
+        shortfallReason,
+        stopReason,
+        cancelled: false,
+      };
+    }
     const rerankPoolMultiplier = process.env.LEAD_SEARCH_RERANK_POOL_MULTIPLIER
       ? Math.min(
           Math.max(
@@ -3208,6 +3295,22 @@ export async function executeDiscoverySession(
       sessionLogs,
       safeInsertSearchLog,
     });
+
+    if (isFlagEnabled.accountGraphShadow()) {
+      try {
+        const shadowSummary = await shadowEvaluateSession({
+          brief: query,
+          acceptedLeads: finalLeads,
+          disqualifiedCandidates,
+          sessionId,
+          persistMatchScores: true,
+          logEvent,
+        });
+        (stats as any).accountGraphShadow = shadowSummary;
+      } catch (shadowErr: any) {
+        logEvent(`[AccountGraph Shadow] non-fatal error: ${shadowErr?.message || shadowErr}`);
+      }
+    }
 
     persistedCount = persistResult.persistedCount;
     return persistResult.result;

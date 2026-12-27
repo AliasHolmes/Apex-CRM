@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/React-19.2-61DAFB?logo=react&logoColor=black" alt="React" />
     <img src="https://img.shields.io/badge/Vite-8.2-646CFF?logo=vite&logoColor=white" alt="Vite" />
     <img src="https://img.shields.io/badge/TailwindCSS-4.3-38B2AC?logo=tailwind-css&logoColor=white" alt="Tailwind CSS" />
-    <img src="https://img.shields.io/badge/SQLite-Schema_v31-003B57?logo=sqlite&logoColor=white" alt="SQLite Schema v31" />
+    <img src="https://img.shields.io/badge/SQLite-Schema_v32-003B57?logo=sqlite&logoColor=white" alt="SQLite Schema v32" />
     <img src="https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white" alt="TypeScript" />
     <img src="https://img.shields.io/badge/Lead_Engine-Passing-10B981" alt="Lead Engine Tests" />
   </p>
@@ -454,6 +454,8 @@ Apex CRM stores CRM state, lead attributes, and provider settings locally in SQL
 - **Migration 28**: Encapsulates legacy MCP column migrations and introduces the compound covering index `(stage, created_at DESC, updated_at DESC)` on `leads`.
 - **Migration 29**: Re-keys pre-v29 `name_company:` identity rows (and `lead_identity_conflicts`) to the canonical `normalizeCompanyName` spelling used by the identity-key writers; legacy duplicates are dropped when the canonical key is already owned.
 - **Migration 30**: Adds `cost_usd`, `reasoning_tokens`, `cached_tokens`, and `prompt_version` to `llm_stage_logs` for model-aware cost and token accounting, and promotes `queue_wait_ms` into the baseline DDL.
+- **Migration 31**: Restores the v21 guarded FTS sweep on `leads_ai` / `leads_ad` / `leads_au` triggers to avoid O(N) `leads_fts` scans on deletes/updates.
+- **Migration 32**: Adds the Account-First Entity Graph tables (`accounts`, `account_facts`, `icp_specs`, `match_scores`) and nullable `leads.account_id` with covering indexes. Backfill (`backfillAccountGraphFromLegacy`) is idempotent and preserves all CRM workflow fields. New additive endpoints: `GET /api/accounts`, `GET /api/accounts/:accountId`, `GET /api/icp-specs`, `GET /api/icp-specs/:icpId/matches`. Gated behind default-OFF `ACCOUNT_GRAPH_SHADOW_ENABLED` and `ACCOUNT_FIRST_ENGINE_ENABLED`.
 
 Automated backups are created under `.apex-data/backups/` before schema migrations run.
 
@@ -461,13 +463,13 @@ Automated backups are created under `.apex-data/backups/` before schema migratio
 
 ## Verification & Testing
 
-Apex CRM maintains an extensive test suite across 217 files in `test/` (212 top-level `.test.ts` unit/integration suites + 1 evaluation harness + 1 mock provider helper + 1 corpus module + 2 replay fixtures, all run via `npm test`), including the Phase 0 intelligence eval harness (`test/queryIntelligence.eval.ts`, 30+ gold briefs, offline and included in `npm test`) and provider concurrency tests (`test/byesuConcurrency.test.ts`):
+Apex CRM maintains an extensive test suite across 221 files in `test/` (216 top-level `.test.ts` unit/integration suites + 1 evaluation harness + 1 mock provider helper + 1 corpus module + 2 replay fixtures, all run via `npm test`), including the Phase 0 intelligence eval harness (`test/queryIntelligence.eval.ts`, 30+ gold briefs, offline and included in `npm test`), Account-First graph tests (`test/accountGraphSchema.test.ts`, `test/icpSpecEvaluator.test.ts`, `test/factCardExtractor.test.ts`, `test/accountFirstEngine.test.ts`), and provider concurrency tests (`test/byesuConcurrency.test.ts`):
 
 ```bash
 # Typecheck (0 errors)
 npm run typecheck
 
-# Full test suite (212 top-level .test.ts files plus test/queryIntelligence.eval.ts; tsx runner - last attested full run 2026-11-04: 1,385 pass / 0 fail)
+# Full test suite (216 top-level .test.ts files plus test/queryIntelligence.eval.ts; last verified 2026-12-27: 1,514 pass / 0 fail across 213 suites)
 npm test
 
 # Query Intelligence Eval Harness only (13 tests across 30+ gold briefs; also covered by npm test)

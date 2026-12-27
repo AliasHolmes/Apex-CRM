@@ -3,17 +3,19 @@
 Generated: 2026-11-04 - Scope: all first-party code under `src/`, `server/`, `scripts/`, `test/`
 (excludes `node_modules/`, `dist/`, `.apex-data/`)
 
-> Every count below was measured directly from the working tree on 2026-11-25 (Schema v30)
+> Every count below reflects the working tree as of 2026-12-27 (Schema v32; see Sections 9.45-9.47)
 > and includes ADR-0018 (compiler token headroom expansion, dynamic 150s-180s
 > single-candidate timeout scaling, canonical isTransientLLMError retry unification, and nuance-preserving
 > multi-anchor evidence windowing across 24k chars without profile category deletions),
 > ADR-0019 (single-candidate 210s timeout headroom and cross-provider judge retry escalation),
 > ADR-0022 (Langfuse v4 OpenTelemetry ingestion migration; Section 9.39),
-> model-aware cost/token accounting with Schema v30 (Section 9.40), and the
-> 2026-11-25 codebase health & audit remediation pass (Section 9.42).
-> `tsc --noEmit` passes with 0 errors (verified 2026-11-25).
-> `npm test` on 2026-11-04: **1,385 pass / 0 fail**, exit 0 across all 208 suites present in that run (last full `tsx` run;
-> the suite on disk now holds 212 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts` (217 files in `test/`, run by `npm test`). On 2026-11-27, Agent Brain, audit-batch2, brightdata-upgrade, grounded-write, and encoding hygiene tests passed **82/82**; on 2026-11-25, static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files excluding 6 `?t=` dynamic-import suites).
+> model-aware cost/token accounting with Schema v30 (Section 9.40),
+> the 2026-12-09 full-stack audit remediation with Schema v31 (Section 9.45),
+> the 2026-12-24 session efficiency optimization passes 1 & 2 (Section 9.46), and
+> the 2026-12-27 Account-First Entity Graph + Typed IcpSpec + Zero-Thinking Fact-Card Ingest with Schema v32 (Section 9.47).
+> `tsc --noEmit` passes with 0 errors (verified 2026-12-27).
+> `npm test` on 2026-12-27: **1,514 pass / 0 fail**, exit 0 across **213 suites**
+> (216 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts`; 221 files in `test/`).
 > Line counts are physical lines (blank lines included).
 > Re-measured 2026-11-26 against modified targets on `main` (Schema v30); see Sections 9.14, 9.35, 9.39, 9.40, 9.42, and 9.43.
 
@@ -60,13 +62,13 @@ carried forward in Section 9 below. Recover them from git history if the detail 
 | Metric                                                           | Value                                                                      |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Frontend (`src/`)                                                | 16,963 lines across 63 TypeScript files (`components/` alone: 36 files / 11,321 lines)                                   |
-| Backend engine (`server/leadSearch/`)                            | 30,626 lines: 54 modules + 9 `stages/` (modules 22,048 / stages 8,578)                                   |
-| Server core (`server.ts`, `db.ts`, `routes/api.ts`, `services/`) | 18,493 lines (db 5,953 / llm 3,789 / api 2,879 / brightdata 3,526 / rest 2,346)                                                             |
-| REST routes                                                      | 42 (all under `/api`, also mounted at `/api/v1`)                           |
-| SQLite                                                           | 23 base tables + `leads_fts` (fts5) + `leads_fts_map`, schema **v30**, WAL                   |
-| Test suite                                                       | 217 files: 212 top-level `.test.ts` + 1 `.eval.ts` (`queryIntelligence.eval.ts`) + 1 helper (`test/helpers/mockLlm.ts`) + 1 corpus module (`test/fixtures/prospectContractCorpus.ts`) + 2 `.json` replay fixtures; 36,151 lines; executes via `npm test` (`tsx`, which now also runs `queryIntelligence.eval.ts`; last attested full run: 2026-11-04, 1,385 pass / 0 fail; 2026-11-26 Agent Brain / batch2 / grounded-write / encoding checks: 21/21 pass) |
-| Total first-party LOC                                            | ~102,400 TypeScript lines (359 TypeScript files, incl. tests)                                    |
-| Anchor                                                           | measured at working tree (Schema v30); updated 2026-11-26                                    |
+| Backend engine (`server/leadSearch/`)                            | 56 modules + 9 `stages/` + 6 `accountGraph/` (see Section 9.47)                                   |
+| Server core (`server.ts`, `db.ts`, `routes/api.ts`, `services/`) | 18,493+ lines (db/llm/api/brightdata expanded for Schema v32)                                                             |
+| REST routes                                                      | 46 (all under `/api`, also mounted at `/api/v1`; +4 Account Graph/ICP endpoints)                           |
+| SQLite                                                           | 27 base tables + `leads_fts` (fts5) + `leads_fts_map`, schema **v32**, WAL                   |
+| Test suite                                                       | 221 files: 216 top-level `.test.ts` + 1 `.eval.ts` (`queryIntelligence.eval.ts`) + 1 helper (`test/helpers/mockLlm.ts`) + 1 corpus module (`test/fixtures/prospectContractCorpus.ts`) + 2 `.json` replay fixtures; executes via `npm test` (`tsx`, verified 2026-12-27: **1,514 pass / 0 fail**, 213 suites) |
+| Total first-party LOC                                            | ~105k+ TypeScript lines (370+ TypeScript files, incl. tests)                                    |
+| Anchor                                                           | updated 2026-12-27 (Schema v32)                                    |
 
 ## 3. Tech stack
 
@@ -282,17 +284,17 @@ Cross-cutting invariants:
 - `APEX_LLM_BRAIN="agent"` (committed `10c384b`, 9.22) reroutes `POST /find-leads` to the Agent Brain path.
 - `server/configValidation.ts` emits non-fatal boot warnings for misconfigurations.
 
-`featureFlags.ts` exposes 10 env-overridable flags (8 default-on in code; `LEAD_ADAPTIVE_REWARD_V2`
-and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off in code and enabled `"true"` in `.env` as of 2026-12-24). Earlier graduated flags -
+`featureFlags.ts` exposes 12 env-overridable flags (8 default-on in code; `LEAD_ADAPTIVE_REWARD_V2`
+and `LEAD_MARGINAL_YIELD_STOP_ENABLED` default-off in code and enabled `"true"` in `.env` as of 2026-12-24;
+`ACCOUNT_GRAPH_SHADOW_ENABLED` and `ACCOUNT_FIRST_ENGINE_ENABLED` default-off in code for the Schema v32
+Account-First Entity Graph rollout). Earlier graduated flags -
 now joined by the two streaming seams (2026-10-17) - live on as unconditional architectural
 invariants.
 
 ## 7. Test suite
 
-212 top-level `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (217 files in `test/`, 36,151 lines as of 2026-11-26; `npm test` runs the `.test.ts` files and the eval file). Last attested full `tsx` run (2026-11-04):
-**1,385 pass / 0 fail**, exit 0 across all 208 suites present in that run; on 2026-11-25, targeted `verifiedBugfixes` + `compactJudgeGrounding` passed **18/18**, and static `esbuild` + `node --test` passed **1,384 / 1,399** across 203 files (the 15 bundler failures are strictly `?t=` dynamic-import suites and bundle-relative `replayGate` fixture lookups; the 6 `?t=` suites were excluded from static bundling). The 1,287/0, 1,370/0, and 1,381/0 figures below are historical and predate the current
-suite. A
-historical baseline at `b60a6dc` was 1,064 unit/integration tests and 13 eval tests. Composition:
+216 top-level `.test.ts` files, 1 eval file (`queryIntelligence.eval.ts`), `test/helpers/mockLlm.ts`, `test/fixtures/prospectContractCorpus.ts`, and 2 `.json` replay fixtures are present (221 files in `test/` as of 2026-12-27; `npm test` runs the `.test.ts` files and the eval file). Last verified full `tsx` run (2026-12-27, Schema v32):
+**1,514 pass / 0 fail**, exit 0 across **213 suites** (including `accountGraphSchema`, `icpSpecEvaluator`, `factCardExtractor`, and `accountFirstEngine`). Historical baselines (`1,385/0` on 2026-11-04, `1,287/0`, `1,370/0`, `1,381/0`, and `1,064/13` at `b60a6dc`) predate Schema v32. Composition:
 
 - **Query & intelligence eval**: `queryIntelligence.eval` (13 tests over 30 gold briefs,
   pronoun-collision guard G21, plural-persona extraction G22, city-only geo anchoring G24,
@@ -1207,6 +1209,15 @@ Two empirically driven optimization passes grounded in 293 `mining_sessions`, 3,
 - **Pass 1 (`a13cc2c`, 19 files)**: fixed `companyDomainLookup` camelCase Tavily params + `includeRawContent: false` across domain/post/Phase-4/rewrite Tavily calls; honored `ENRICH_SHORTFALL_LEADS=false` while preserving `shouldRunIntentEnrichment`; fixed `requirement_fail_digest` 2.7-6x inflation in `selectStage`; added `post_finalist_judge`/`agent_harness` to `TASK_REASONING_EFFORT` (`medium`); trimmed `stageFloor` (`strategist: 0`, `contract: 12,288 -> 6,144`, `judge: 20,000` default / env override); removed stray dead expression in `llm.ts`; fixed `llm_completion_cache` key to include reasoning effort; hoisted `agencyGuidance`/`tasteDemonstrations` above `Candidates:` in `finalistJudge`; fixed `judgeStage` overriding `COMPANY_ATTRIBUTION_BATCH_SIZE`; fixed `prospect_contract_cache` hashing before `crmDomains` mutation + policy/TTL check on `getRecentProspectContractByBrief`; unified replenishment cache keys via `buildRetrievalCacheKey`; replaced `earlyProcessedKeys.clear()` with per-wave `WeakMap`; fixed `liveRollingPool` `shouldStop` drain counter; added empty-body retry in `brightDataSearchBatch`; hardened `scanBriefGeoEntities`, `sizeMatch`, plural `queryUnderstanding` hints, earliest-country multi-country anchoring, `titleTriage` subordinate/medical-`MD` guards, `verification.ts` weak-IC snippet protection, `domainBlocklists` email providers, and `agentHarness`/`agentToolRegistry` compaction, checkpoint throttling, 60s dedupe cache, and parallel 5-query chunks.
 - **Pass 2 (session `13b9e069` follow-up, 6 files)**: added `LLM_JUDGE_REASONING_EFFORT` (`medium` in `.env`) and `LLM_JUDGE_MIN_OUTPUT_FLOOR` (`10000` in `.env`) with cache-key inclusion and `contract` floor trimmed to `6,144`; fixed `planStage` `signal`-lane reallocation to check `searchSpec.mode === "person_first"` in addition to `requiresPerson`, added `dedupeRepeatedQueryPhrases`, and expanded `NON_COMPANY_FLYWHEEL_REGEX` + concatenated lowercase handle filter; coalesced `onQuerySettled` -> `earlyExtractPool` waves (`LEAD_EXTRACTION_COALESCE_TARGET=6`, `LEAD_EXTRACTION_COALESCE_MS=600`) while keeping the `createLiveRollingPool<any[], void>` signature; bumped `companyAttribution` shared source text budget `9,600 -> 12,000` chars (`2,000` chars/co at batch size 6); added explicit manager/specialist IC titles to `COMMON_IC_ROLE_PATTERNS`; added `sanitizeAndCollapseNearDuplicates` in `selectStage` for self-name-as-company cleanup and same-company truncated-surname deduplication.
 - **Verification**: Pass 1 verified `1,500/1,504` full `npm test` + all 4 pinned-contract/ASCII fixes green (`brightdata-upgrade 61/61`, `enrichment 33/33`, `glyphs 1/1`); Pass 2 verified `typecheck` + `178/178` targeted tests (`eval 13`, `llm 55`, `hard-terms 57`, `scout 17`, `replay 2`, `enrichment 33`, `glyphs 1`) + helper assertions green.
+
+### 9.47 Account-First Entity Graph, Typed `IcpSpec` & Zero-Thinking Fact-Card Ingest, Schema v32 (2026-12-27)
+
+Added the additive, default-OFF Account-First architecture designed to invert stateless person-first prose discovery into a durable domain-keyed entity graph (`accounts -> account_facts -> leads.account_id`) queried by typed `IcpSpec` predicates and brief-relative `match_scores`:
+
+- **Schema v32 (`server/db.ts`)**: `LATEST_SCHEMA_VERSION = 32`. Adds `accounts`, `account_facts`, `icp_specs`, `match_scores`, nullable `leads.account_id`, covering indexes, and typed CRUD helpers. `transferLeadIdentities` migrates `match_scores` and preserves `account_id` on duplicate merges; `pruneExpiredKnowledgeGraph` prunes expired `account_facts` and unlinked expired provisional `accounts`; `linkLeadAccountId` bumps `dbMutationCounter`.
+- **6 new modules (`server/leadSearch/accountGraph/`)**: `accountKey.ts` (root-domain/canonical-name keying + city/directory/platform blocklist incl. `openai.com`, `n8n.io`, `revenuebase`, `Dublin`), `backfill.ts` (idempotent legacy migration; dry-run on copied live DB linked `5,524 / 5,986` = **`92.3%`** leads vs `32.5%` exact-name match, created `9,471` accounts and `12,046` facts, preserved all CRM workflows, vacuumed `318.0 -> 117.0 MB`), `icpSpec.ts` (1-call compiler + `0ms` predicate evaluator with discriminative `0-10` scores), `factCardExtractor.ts` (zero-thinking `disableThinking: true`, `maxTokens <= 600` Company/Person Fact Cards + quote verification + escalation referee), `shadowEvaluator.ts` (non-invasive agreement/escalation telemetry), and `accountFirstEngine.ts` (SQL-first Phase A -> People-inside-winning-accounts Phase B, canonical `mapCandidateToPersistedLead` + ADR-0015 grounded `qualification.requirements[].evidenceQuote`).
+- **Gateway, engine & API integration**: `llm.ts` adds optional `disableThinking?: boolean` / `reasoningEffort: "none"` (bypassing `stageFloor`/`reasoningAllowance`, setting `X-OmniRoute-Strip-Reasoning: true`, and isolating `llm_completion_cache` under `"none"`); `featureFlags.ts` adds default-OFF `ACCOUNT_GRAPH_SHADOW_ENABLED` and `ACCOUNT_FIRST_ENGINE_ENABLED`; `discoveryEngine.ts` wires flag-gated dispatch (full `search_logs`/`mining_sessions`/`persistStage` parity) + non-fatal post-judge shadow hook; `server/routes/api.ts` adds `GET /api/accounts`, `GET /api/accounts/:accountId` (HTTP `400` on malformed URI), `GET /api/icp-specs`, and `GET /api/icp-specs/:icpId/matches` with safe bounded `limit` parsing.
+- **Verification**: 4 new test files (`accountGraphSchema`, `icpSpecEvaluator`, `factCardExtractor`, `accountFirstEngine`); schema version pins updated `31 -> 32` in `schemaV26.test.ts` and `engineRemediationWiring.test.ts`. `npm run typecheck`, `npm run test:glyphs`, and full `npm test` (**`1,514 pass / 0 fail`** across **213 suites**) all green.
 
 ## 10. Recommended next actions
 

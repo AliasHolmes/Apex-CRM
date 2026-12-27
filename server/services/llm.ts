@@ -122,7 +122,8 @@ export type LLMExecutionOptions = {
   maxRetries?: number;
   circuitBreaker?: LLMSessionCircuitBreaker;
   signal?: AbortSignal;
-  reasoningEffort?: "low" | "medium" | "high";
+  reasoningEffort?: "low" | "medium" | "high" | "none";
+  disableThinking?: boolean;
   routingTier?: LLMRoutingTier;
   metadata?: Record<string, any>;
   stream?: boolean;
@@ -2002,7 +2003,7 @@ async function sendChatCompletionCore(
     responseFormat?: { type: "json_object" };
     tools?: AgentToolDefinition[];
     toolChoice?: "auto" | "none" | "required" | { type: "function"; function: { name: string } };
-  } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "metadata" | "stream">,
+  } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "disableThinking" | "metadata" | "stream">,
 ): Promise<ChatCompletionCoreResult> {
   const backoffUntil = providerRateLimitBackoffUntil.get(provider.id);
   if (backoffUntil && Date.now() < backoffUntil) {
@@ -2037,32 +2038,38 @@ async function sendChatCompletionCore(
   const stageEffort =
     judgeEffortOverride ??
     (stage && TASK_REASONING_EFFORT[stage] ? TASK_REASONING_EFFORT[stage] : undefined);
-  const effectiveReasoningEffort =
-    options?.reasoningEffort ??
-    stageEffort ??
-    (isReasoningCapable ? "high" : (options?.responseFormat ? "low" : undefined));
+  const disableThinking = Boolean(options?.disableThinking);
+  const effectiveReasoningEffort = disableThinking
+    ? "none"
+    : options?.reasoningEffort ??
+      stageEffort ??
+      (isReasoningCapable ? "high" : (options?.responseFormat ? "low" : undefined));
 
   // Reasoning models (Gemini Flash High, GPT-6, o-series) bill internal reasoning tokens
-  // against max_tokens. Calibrate reasoning headroom by effort tier so low-reasoning
-  // parsing tasks never allocate excessive empty headroom, while high-reasoning judge
-  // tasks have ample headroom (dense evaluations can generate 15k-25k thinking tokens).
-  const reasoningAllowance = !isReasoningCapable
+  // against max_tokens. Zero-thinking Fact-Card calls bypass headroom & stageFloor.
+  const reasoningAllowance = !isReasoningCapable || disableThinking
     ? 0
     : effectiveReasoningEffort === "high"
       ? (stage === "judge" ? 36_000 : 28_000)
       : effectiveReasoningEffort === "medium"
         ? 6_000
-        : 1_200;
-  const maxAllowedOutputTokens = isReasoningCapable ? 65_536 : 16_384;
+        : effectiveReasoningEffort === "low"
+          ? 1_200
+          : 0;
+  const maxAllowedOutputTokens = disableThinking
+    ? Math.min(baseMaxTokens, 1024)
+    : isReasoningCapable ? 65_536 : 16_384;
   const rawJudgeFloor = Number(process.env.LLM_JUDGE_MIN_OUTPUT_FLOOR);
   const judgeStageFloor = Number.isFinite(rawJudgeFloor) && rawJudgeFloor >= 4096
     ? Math.min(Math.floor(rawJudgeFloor), maxAllowedOutputTokens)
     : 20_000;
-  const stageFloor = (stage === "judge" && isReasoningCapable)
-    ? judgeStageFloor
-    : (stage === "contract" && isReasoningCapable)
-      ? 6_144
-      : 0;
+  const stageFloor = disableThinking
+    ? 0
+    : (stage === "judge" && isReasoningCapable)
+      ? judgeStageFloor
+      : (stage === "contract" && isReasoningCapable)
+        ? 6_144
+        : 0;
   const effectiveMaxTokens =
     provider.id === "groq"
       ? Math.min(options?.maxTokens || 400, getGroqMaxOutputTokens())
@@ -2117,7 +2124,7 @@ async function sendChatCompletionCore(
   };
   if (isLocalOmniRoute) {
     requestHeaders["X-OmniRoute-Progress"] = "true";
-    if (!allowStreaming) {
+    if (!allowStreaming || disableThinking) {
       requestHeaders["X-OmniRoute-Strip-Reasoning"] = "true";
     }
     requestHeaders["X-OmniRoute-No-Memory"] = "true";
@@ -2733,7 +2740,7 @@ async function sendChatCompletion(
     maxTokens?: number;
     temperature?: number;
     responseFormat?: { type: "json_object" };
-  } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "metadata" | "stream">,
+  } & Pick<LLMExecutionOptions, "onUsage" | "timeoutMs" | "hardTimeoutMs" | "maxRetries" | "signal" | "reasoningEffort" | "disableThinking" | "metadata" | "stream">,
 ): Promise<string> {
   const result = await sendChatCompletionCore(provider, messages, options);
   return result.content;
@@ -3528,11 +3535,12 @@ export async function openAIStructured<T>(
   const cacheEnabled = process.env.LLM_COMPLETION_CACHE !== "false";
   const stageKey = String(options?.metadata?.stage || "").toLowerCase();
   const rawCacheJudgeEffort = (process.env.LLM_JUDGE_REASONING_EFFORT || "").trim().toLowerCase();
-  const cacheReasoningEffort =
-    options?.reasoningEffort ??
-    (stageKey === "judge" && (rawCacheJudgeEffort === "low" || rawCacheJudgeEffort === "medium" || rawCacheJudgeEffort === "high")
-      ? rawCacheJudgeEffort
-      : (stageKey && TASK_REASONING_EFFORT[stageKey]) ?? "");
+  const cacheReasoningEffort = options?.disableThinking
+    ? "none"
+    : options?.reasoningEffort ??
+      (stageKey === "judge" && (rawCacheJudgeEffort === "low" || rawCacheJudgeEffort === "medium" || rawCacheJudgeEffort === "high")
+        ? rawCacheJudgeEffort
+        : (stageKey && TASK_REASONING_EFFORT[stageKey]) ?? "");
   // Base content is provider-agnostic; the per-provider hash is derived inside
   // the fallback operation so a Byesu response is never reused for Groq/OpenRouter.
   const cacheBaseContent = cacheEnabled

@@ -73,5 +73,17 @@ export const isFlagEnabled = {
    * Phase 5.2: Marginal-yield round extension check.
    * Default OFF (shadow mode) for safety; enable via LEAD_MARGINAL_YIELD_STOP_ENABLED=true.
    */
-  marginalYieldStop: () => readFlag('LEAD_MARGINAL_YIELD_STOP_ENABLED', false)
+  marginalYieldStop: () => readFlag('LEAD_MARGINAL_YIELD_STOP_ENABLED', false),
+
+  /**
+   * Account-First Redesign Phase 1: shadow Fact-Card + IcpSpec evaluation (zero output change).
+   * Default OFF; enable via ACCOUNT_GRAPH_SHADOW_ENABLED=true.
+   */
+  accountGraphShadow: () => readFlag('ACCOUNT_GRAPH_SHADOW_ENABLED', false),
+
+  /**
+   * Account-First Redesign Phase 2: route discovery through SQL-first Account Graph engine.
+   * Default OFF; enable via ACCOUNT_FIRST_ENGINE_ENABLED=true.
+   */
+  accountFirstEngine: () => readFlag('ACCOUNT_FIRST_ENGINE_ENABLED', false),
 };

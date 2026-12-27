@@ -31,7 +31,7 @@ if (!process.env.NODE_TEST_CONTEXT) {
 }
 
 const DEFAULT_DATA_DIR = path.join(process.cwd(), ".apex-data");
-export const LATEST_SCHEMA_VERSION = 31;
+export const LATEST_SCHEMA_VERSION = 32;
 
 /**
  * Test isolation. `node --test` (and `tsx --test`) sets NODE_TEST_CONTEXT in each test
@@ -1534,6 +1534,84 @@ function runMigrations(db: DatabaseSync) {
       }
     }
 
+    if (currentVersion < 32) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS accounts (
+          account_id TEXT PRIMARY KEY,
+          root_domain TEXT,
+          canonical_name TEXT NOT NULL,
+          display_name TEXT NOT NULL,
+          business_model TEXT,
+          industry TEXT,
+          hq_country TEXT,
+          size_band TEXT,
+          org_status TEXT NOT NULL DEFAULT 'verified',
+          primary_offering TEXT,
+          source_url TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_root_domain
+          ON accounts(root_domain) WHERE root_domain IS NOT NULL AND root_domain != '';
+        CREATE INDEX IF NOT EXISTS idx_accounts_model_geo
+          ON accounts(business_model, hq_country, expires_at);
+        CREATE INDEX IF NOT EXISTS idx_accounts_canonical_name
+          ON accounts(canonical_name);
+
+        CREATE TABLE IF NOT EXISTS account_facts (
+          fact_id TEXT PRIMARY KEY,
+          account_id TEXT NOT NULL,
+          fact_key TEXT NOT NULL,
+          fact_value TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          evidence_quote TEXT NOT NULL,
+          quote_verified INTEGER NOT NULL DEFAULT 0,
+          source_url TEXT,
+          extractor_version TEXT NOT NULL,
+          observed_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL,
+          FOREIGN KEY (account_id) REFERENCES accounts(account_id) ON DELETE CASCADE
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_account_facts_unique
+          ON account_facts(account_id, fact_key, fact_value);
+        CREATE INDEX IF NOT EXISTS idx_account_facts_lookup
+          ON account_facts(fact_key, fact_value, expires_at);
+
+        CREATE TABLE IF NOT EXISTS icp_specs (
+          icp_id TEXT PRIMARY KEY,
+          raw_brief TEXT NOT NULL,
+          spec_json TEXT NOT NULL,
+          compiler_version TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          last_used_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS match_scores (
+          lead_id TEXT NOT NULL,
+          icp_id TEXT NOT NULL,
+          account_id TEXT,
+          hard_pass INTEGER NOT NULL,
+          fit_score REAL NOT NULL,
+          intent_score REAL NOT NULL,
+          evidence_coverage REAL NOT NULL,
+          verdict_status TEXT NOT NULL,
+          reason_json TEXT,
+          evaluated_at TEXT NOT NULL,
+          PRIMARY KEY (lead_id, icp_id),
+          FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_match_scores_icp_rank
+          ON match_scores(icp_id, hard_pass, fit_score DESC, intent_score DESC);
+      `);
+      if (tableExists(db, "leads") && !getTableColumns(db, "leads").has("account_id")) {
+        db.exec(`ALTER TABLE leads ADD COLUMN account_id TEXT;`);
+      }
+      if (tableExists(db, "leads") && getTableColumns(db, "leads").has("account_id")) {
+        db.exec(`CREATE INDEX IF NOT EXISTS idx_leads_account_id ON leads(account_id);`);
+      }
+    }
+
     db.exec(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {
@@ -1855,6 +1933,70 @@ export function getLeadsDb() {
         expires_at TEXT NOT NULL,
         PRIMARY KEY (company_key, requirement_hash)
       );
+      CREATE TABLE IF NOT EXISTS accounts (
+        account_id TEXT PRIMARY KEY,
+        root_domain TEXT,
+        canonical_name TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        business_model TEXT,
+        industry TEXT,
+        hq_country TEXT,
+        size_band TEXT,
+        org_status TEXT NOT NULL DEFAULT 'verified',
+        primary_offering TEXT,
+        source_url TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_root_domain
+        ON accounts(root_domain) WHERE root_domain IS NOT NULL AND root_domain != '';
+      CREATE INDEX IF NOT EXISTS idx_accounts_model_geo
+        ON accounts(business_model, hq_country, expires_at);
+      CREATE INDEX IF NOT EXISTS idx_accounts_canonical_name
+        ON accounts(canonical_name);
+      CREATE TABLE IF NOT EXISTS account_facts (
+        fact_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        fact_key TEXT NOT NULL,
+        fact_value TEXT NOT NULL,
+        confidence REAL NOT NULL,
+        evidence_quote TEXT NOT NULL,
+        quote_verified INTEGER NOT NULL DEFAULT 0,
+        source_url TEXT,
+        extractor_version TEXT NOT NULL,
+        observed_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        FOREIGN KEY (account_id) REFERENCES accounts(account_id) ON DELETE CASCADE
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_account_facts_unique
+        ON account_facts(account_id, fact_key, fact_value);
+      CREATE INDEX IF NOT EXISTS idx_account_facts_lookup
+        ON account_facts(fact_key, fact_value, expires_at);
+      CREATE TABLE IF NOT EXISTS icp_specs (
+        icp_id TEXT PRIMARY KEY,
+        raw_brief TEXT NOT NULL,
+        spec_json TEXT NOT NULL,
+        compiler_version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_used_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS match_scores (
+        lead_id TEXT NOT NULL,
+        icp_id TEXT NOT NULL,
+        account_id TEXT,
+        hard_pass INTEGER NOT NULL,
+        fit_score REAL NOT NULL,
+        intent_score REAL NOT NULL,
+        evidence_coverage REAL NOT NULL,
+        verdict_status TEXT NOT NULL,
+        reason_json TEXT,
+        evaluated_at TEXT NOT NULL,
+        PRIMARY KEY (lead_id, icp_id),
+        FOREIGN KEY (lead_id) REFERENCES leads(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_match_scores_icp_rank
+        ON match_scores(icp_id, hard_pass, fit_score DESC, intent_score DESC);
     `);
     runMigrations(leadsDb);
     pruneOldBackups(path.join(path.dirname(LEADS_DB_PATH), "backups"));
@@ -2864,6 +3006,20 @@ export function transferLeadIdentities(
     toLeadId,
     fromLeadId,
   );
+  // Preserve Account-First graph links & ICP match_scores across lead merges.
+  if (tableExists(db, "match_scores")) {
+    db.prepare(
+      "UPDATE OR IGNORE match_scores SET lead_id = ? WHERE lead_id = ?",
+    ).run(toLeadId, fromLeadId);
+    db.prepare("DELETE FROM match_scores WHERE lead_id = ?").run(fromLeadId);
+  }
+  if (tableExists(db, "leads") && getTableColumns(db, "leads").has("account_id")) {
+    db.prepare(`
+      UPDATE leads
+      SET account_id = (SELECT account_id FROM leads WHERE id = ?)
+      WHERE id = ? AND account_id IS NULL
+    `).run(fromLeadId, toLeadId);
+  }
 }
 
 export function upsertLeadsWithIdentity(
@@ -3321,11 +3477,30 @@ export function pruneExpiredKnowledgeGraph(now = new Date()) {
     .prepare("DELETE FROM company_attribution_verdicts WHERE expires_at <= ?")
     .run(cutoff);
   const contracts = pruneExpiredProspectContractCache(now);
+  const accountFacts = tableExists(db, "account_facts")
+    ? Number(db.prepare("DELETE FROM account_facts WHERE expires_at <= ?").run(cutoff).changes || 0)
+    : 0;
+  // Prune only expired provisional accounts not linked by any CRM lead.
+  const orphanAccounts =
+    tableExists(db, "accounts") && tableExists(db, "leads") && getTableColumns(db, "leads").has("account_id")
+      ? Number(
+          db
+            .prepare(
+              `DELETE FROM accounts
+               WHERE org_status = 'provisional'
+                 AND expires_at <= ?
+                 AND NOT EXISTS (SELECT 1 FROM leads WHERE leads.account_id = accounts.account_id)`,
+            )
+            .run(cutoff).changes || 0,
+        )
+      : 0;
   return (
     Number(verdicts.changes || 0) +
     Number(companyProfiles.changes || 0) +
     Number(attribution.changes || 0) +
-    contracts
+    contracts +
+    accountFacts +
+    orphanAccounts
   );
 }
 
@@ -6113,6 +6288,483 @@ export function readStoredMetroSaturation(): Record<string, number> {
   } catch {
     return {};
   }
+}
+
+// =============================================================================
+// Schema v32: Account-First Entity Graph, Typed IcpSpecs & Match Scores
+// =============================================================================
+
+export type StoredAccount = {
+  accountId: string;
+  rootDomain: string | null;
+  canonicalName: string;
+  displayName: string;
+  businessModel: string | null;
+  industry: string | null;
+  hqCountry: string | null;
+  sizeBand: string | null;
+  orgStatus: "verified" | "provisional" | "blocked";
+  primaryOffering: string | null;
+  sourceUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+};
+
+export type StoredAccountFact = {
+  factId: string;
+  accountId: string;
+  factKey: string;
+  factValue: string;
+  confidence: number;
+  evidenceQuote: string;
+  quoteVerified: boolean;
+  sourceUrl: string | null;
+  extractorVersion: string;
+  observedAt: string;
+  expiresAt: string;
+};
+
+export type StoredIcpSpec = {
+  icpId: string;
+  rawBrief: string;
+  spec: any;
+  compilerVersion: string;
+  createdAt: string;
+  lastUsedAt: string;
+};
+
+export type StoredMatchScore = {
+  leadId: string;
+  icpId: string;
+  accountId: string | null;
+  hardPass: -1 | 0 | 1;
+  fitScore: number;
+  intentScore: number;
+  evidenceCoverage: number;
+  verdictStatus: "qualified" | "qualified_partial" | "unknown" | "hard_fail";
+  reasons: any;
+  evaluatedAt: string;
+};
+
+function mapAccountRow(row: any): StoredAccount {
+  return {
+    accountId: String(row.account_id),
+    rootDomain: row.root_domain ? String(row.root_domain) : null,
+    canonicalName: String(row.canonical_name),
+    displayName: String(row.display_name),
+    businessModel: row.business_model ? String(row.business_model) : null,
+    industry: row.industry ? String(row.industry) : null,
+    hqCountry: row.hq_country ? String(row.hq_country) : null,
+    sizeBand: row.size_band ? String(row.size_band) : null,
+    orgStatus: (row.org_status || "verified") as StoredAccount["orgStatus"],
+    primaryOffering: row.primary_offering ? String(row.primary_offering) : null,
+    sourceUrl: row.source_url ? String(row.source_url) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    expiresAt: String(row.expires_at),
+  };
+}
+
+function mapAccountFactRow(row: any): StoredAccountFact {
+  return {
+    factId: String(row.fact_id),
+    accountId: String(row.account_id),
+    factKey: String(row.fact_key),
+    factValue: String(row.fact_value),
+    confidence: Number(row.confidence) || 0,
+    evidenceQuote: String(row.evidence_quote || ""),
+    quoteVerified: Boolean(row.quote_verified),
+    sourceUrl: row.source_url ? String(row.source_url) : null,
+    extractorVersion: String(row.extractor_version || ""),
+    observedAt: String(row.observed_at),
+    expiresAt: String(row.expires_at),
+  };
+}
+
+export function upsertAccount(account: {
+  accountId: string;
+  rootDomain?: string | null;
+  canonicalName: string;
+  displayName: string;
+  businessModel?: string | null;
+  industry?: string | null;
+  hqCountry?: string | null;
+  sizeBand?: string | null;
+  orgStatus?: "verified" | "provisional" | "blocked";
+  primaryOffering?: string | null;
+  sourceUrl?: string | null;
+  ttlDays?: number;
+}): StoredAccount {
+  const db = getLeadsDb();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const ttl = Math.min(Math.max(Number(account.ttlDays ?? 90), 1), 365);
+  const expiresIso = new Date(now.getTime() + ttl * 24 * 60 * 60 * 1000).toISOString();
+  const rootDomain = account.rootDomain ? account.rootDomain.trim().toLowerCase() : null;
+  const targetId = (() => {
+    if (rootDomain) {
+      const existing = db
+        .prepare("SELECT account_id FROM accounts WHERE root_domain = ?")
+        .get(rootDomain) as { account_id?: string } | undefined;
+      if (existing?.account_id) return existing.account_id;
+    }
+    return account.accountId;
+  })();
+  db.prepare(`
+    INSERT INTO accounts (
+      account_id, root_domain, canonical_name, display_name, business_model,
+      industry, hq_country, size_band, org_status, primary_offering, source_url,
+      created_at, updated_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(account_id) DO UPDATE SET
+      root_domain = COALESCE(excluded.root_domain, accounts.root_domain),
+      canonical_name = COALESCE(NULLIF(excluded.canonical_name, ''), accounts.canonical_name),
+      display_name = COALESCE(NULLIF(excluded.display_name, ''), accounts.display_name),
+      business_model = COALESCE(excluded.business_model, accounts.business_model),
+      industry = COALESCE(NULLIF(excluded.industry, ''), accounts.industry),
+      hq_country = COALESCE(NULLIF(excluded.hq_country, ''), accounts.hq_country),
+      size_band = COALESCE(NULLIF(excluded.size_band, ''), accounts.size_band),
+      org_status = excluded.org_status,
+      primary_offering = COALESCE(NULLIF(excluded.primary_offering, ''), accounts.primary_offering),
+      source_url = COALESCE(NULLIF(excluded.source_url, ''), accounts.source_url),
+      updated_at = excluded.updated_at,
+      expires_at = excluded.expires_at
+  `).run(
+    targetId,
+    rootDomain,
+    account.canonicalName,
+    account.displayName,
+    account.businessModel ?? null,
+    account.industry ?? null,
+    account.hqCountry ?? null,
+    account.sizeBand ?? null,
+    account.orgStatus || "verified",
+    account.primaryOffering ?? null,
+    account.sourceUrl ?? null,
+    nowIso,
+    nowIso,
+    expiresIso,
+  );
+  const row = db.prepare("SELECT * FROM accounts WHERE account_id = ?").get(targetId);
+  return mapAccountRow(row);
+}
+
+export function getAccountById(accountId: string): StoredAccount | null {
+  if (!accountId) return null;
+  const db = getLeadsDb();
+  const row = db.prepare("SELECT * FROM accounts WHERE account_id = ?").get(accountId);
+  return row ? mapAccountRow(row) : null;
+}
+
+export function getAccountByDomain(rootDomain: string): StoredAccount | null {
+  const clean = String(rootDomain || "").trim().toLowerCase();
+  if (!clean) return null;
+  const db = getLeadsDb();
+  const row = db.prepare("SELECT * FROM accounts WHERE root_domain = ?").get(clean);
+  return row ? mapAccountRow(row) : null;
+}
+
+export function getAccountByCanonicalName(canonicalName: string): StoredAccount | null {
+  const clean = String(canonicalName || "").trim().toLowerCase();
+  if (!clean) return null;
+  const db = getLeadsDb();
+  const row = db
+    .prepare("SELECT * FROM accounts WHERE canonical_name = ? ORDER BY (root_domain IS NOT NULL) DESC, updated_at DESC LIMIT 1")
+    .get(clean);
+  return row ? mapAccountRow(row) : null;
+}
+
+export function listAccounts(options: {
+  businessModel?: string;
+  hqCountry?: string;
+  orgStatus?: string;
+  limit?: number;
+} = {}): StoredAccount[] {
+  const db = getLeadsDb();
+  const clauses: string[] = [];
+  const params: any[] = [];
+  if (options.businessModel) {
+    clauses.push("business_model = ?");
+    params.push(options.businessModel);
+  }
+  if (options.hqCountry) {
+    clauses.push("LOWER(hq_country) = LOWER(?)");
+    params.push(options.hqCountry);
+  }
+  if (options.orgStatus) {
+    clauses.push("org_status = ?");
+    params.push(options.orgStatus);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const lim = Math.min(Math.max(Number(options.limit) || 100, 1), 500);
+  params.push(lim);
+  const rows = db
+    .prepare(`SELECT * FROM accounts ${where} ORDER BY updated_at DESC LIMIT ?`)
+    .all(...params);
+  return rows.map(mapAccountRow);
+}
+
+export function queryAccountsForIcp(params: {
+  allowedBusinessModels?: string[];
+  excludedBusinessModels?: string[];
+  countries?: string[];
+  limit?: number;
+}): StoredAccount[] {
+  const db = getLeadsDb();
+  const nowIso = new Date().toISOString();
+  const clauses: string[] = ["org_status != 'blocked'", "expires_at > ?"];
+  const args: any[] = [nowIso];
+  if (params.allowedBusinessModels && params.allowedBusinessModels.length > 0) {
+    clauses.push(`business_model IN (${params.allowedBusinessModels.map(() => "?").join(",")})`);
+    args.push(...params.allowedBusinessModels);
+  }
+  if (params.excludedBusinessModels && params.excludedBusinessModels.length > 0) {
+    clauses.push(`(business_model IS NULL OR business_model NOT IN (${params.excludedBusinessModels.map(() => "?").join(",")}))`);
+    args.push(...params.excludedBusinessModels);
+  }
+  if (params.countries && params.countries.length > 0) {
+    clauses.push(`(hq_country IS NULL OR UPPER(hq_country) IN (${params.countries.map(() => "UPPER(?)").join(",")}))`);
+    args.push(...params.countries);
+  }
+  const lim = Math.min(Math.max(Number(params.limit) || 100, 1), 500);
+  args.push(lim);
+  const rows = db
+    .prepare(`SELECT * FROM accounts WHERE ${clauses.join(" AND ")} ORDER BY (org_status = 'verified') DESC, updated_at DESC LIMIT ?`)
+    .all(...args);
+  return rows.map(mapAccountRow);
+}
+
+export function upsertAccountFacts(
+  facts: Array<{
+    accountId: string;
+    factKey: string;
+    factValue: string;
+    confidence: number;
+    evidenceQuote: string;
+    quoteVerified?: boolean;
+    sourceUrl?: string | null;
+    extractorVersion?: string;
+    ttlDays?: number;
+  }>,
+): number {
+  if (!Array.isArray(facts) || facts.length === 0) return 0;
+  const db = getLeadsDb();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO account_facts (
+      fact_id, account_id, fact_key, fact_value, confidence, evidence_quote,
+      quote_verified, source_url, extractor_version, observed_at, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(account_id, fact_key, fact_value) DO UPDATE SET
+      confidence = MAX(account_facts.confidence, excluded.confidence),
+      evidence_quote = CASE WHEN length(excluded.evidence_quote) > 0 THEN excluded.evidence_quote ELSE account_facts.evidence_quote END,
+      quote_verified = MAX(account_facts.quote_verified, excluded.quote_verified),
+      source_url = COALESCE(excluded.source_url, account_facts.source_url),
+      extractor_version = excluded.extractor_version,
+      observed_at = excluded.observed_at,
+      expires_at = excluded.expires_at
+  `);
+  let written = 0;
+  db.exec("BEGIN");
+  try {
+    for (const f of facts) {
+      if (!f.accountId || !f.factKey || !f.factValue) continue;
+      const ttl = Math.min(Math.max(Number(f.ttlDays ?? 90), 1), 365);
+      const expIso = new Date(now.getTime() + ttl * 24 * 60 * 60 * 1000).toISOString();
+      const factId = crypto
+        .createHash("sha1")
+        .update(`${f.accountId}|${f.factKey}|${f.factValue}`)
+        .digest("hex")
+        .slice(0, 20);
+      stmt.run(
+        factId,
+        f.accountId,
+        f.factKey,
+        f.factValue,
+        Math.min(Math.max(Number(f.confidence) || 0, 0), 1),
+        String(f.evidenceQuote || "").slice(0, 600),
+        f.quoteVerified ? 1 : 0,
+        f.sourceUrl ?? null,
+        f.extractorVersion || "card-v1",
+        nowIso,
+        expIso,
+      );
+      written++;
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw err;
+  }
+  return written;
+}
+
+export function getAccountFacts(accountId: string, includeExpired = false): StoredAccountFact[] {
+  if (!accountId) return [];
+  const db = getLeadsDb();
+  const rows = includeExpired
+    ? db.prepare("SELECT * FROM account_facts WHERE account_id = ? ORDER BY confidence DESC, observed_at DESC").all(accountId)
+    : db.prepare("SELECT * FROM account_facts WHERE account_id = ? AND expires_at > ? ORDER BY confidence DESC, observed_at DESC").all(accountId, new Date().toISOString());
+  return rows.map(mapAccountFactRow);
+}
+
+export function upsertIcpSpec(icpId: string, rawBrief: string, spec: any, compilerVersion = "icp-v1"): void {
+  const db = getLeadsDb();
+  const nowIso = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO icp_specs (icp_id, raw_brief, spec_json, compiler_version, created_at, last_used_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(icp_id) DO UPDATE SET
+      spec_json = excluded.spec_json,
+      compiler_version = excluded.compiler_version,
+      last_used_at = excluded.last_used_at
+  `).run(icpId, rawBrief, JSON.stringify(spec), compilerVersion, nowIso, nowIso);
+}
+
+export function getIcpSpec(icpId: string): StoredIcpSpec | null {
+  if (!icpId) return null;
+  const db = getLeadsDb();
+  const row = db.prepare("SELECT * FROM icp_specs WHERE icp_id = ?").get(icpId) as any;
+  if (!row) return null;
+  try {
+    return {
+      icpId: String(row.icp_id),
+      rawBrief: String(row.raw_brief),
+      spec: JSON.parse(row.spec_json),
+      compilerVersion: String(row.compiler_version),
+      createdAt: String(row.created_at),
+      lastUsedAt: String(row.last_used_at),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function listIcpSpecs(limit = 50): Array<StoredIcpSpec & { matchCount: number }> {
+  const db = getLeadsDb();
+  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const rows = db.prepare(`
+    SELECT s.*, COUNT(m.lead_id) as match_count
+    FROM icp_specs s
+    LEFT JOIN match_scores m ON m.icp_id = s.icp_id AND m.hard_pass = 1
+    GROUP BY s.icp_id
+    ORDER BY s.last_used_at DESC
+    LIMIT ?
+  `).all(lim) as any[];
+  return rows.map((row) => ({
+    icpId: String(row.icp_id),
+    rawBrief: String(row.raw_brief),
+    spec: (() => { try { return JSON.parse(row.spec_json); } catch { return null; } })(),
+    compilerVersion: String(row.compiler_version),
+    createdAt: String(row.created_at),
+    lastUsedAt: String(row.last_used_at),
+    matchCount: Number(row.match_count || 0),
+  }));
+}
+
+export function upsertMatchScoresBatch(
+  rows: Array<{
+    leadId: string;
+    icpId: string;
+    accountId?: string | null;
+    hardPass: -1 | 0 | 1;
+    fitScore: number;
+    intentScore: number;
+    evidenceCoverage: number;
+    verdictStatus: "qualified" | "qualified_partial" | "unknown" | "hard_fail";
+    reasons?: any;
+  }>,
+): number {
+  if (!Array.isArray(rows) || rows.length === 0) return 0;
+  const db = getLeadsDb();
+  const nowIso = new Date().toISOString();
+  const stmt = db.prepare(`
+    INSERT INTO match_scores (
+      lead_id, icp_id, account_id, hard_pass, fit_score, intent_score,
+      evidence_coverage, verdict_status, reason_json, evaluated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(lead_id, icp_id) DO UPDATE SET
+      account_id = COALESCE(excluded.account_id, match_scores.account_id),
+      hard_pass = excluded.hard_pass,
+      fit_score = excluded.fit_score,
+      intent_score = excluded.intent_score,
+      evidence_coverage = excluded.evidence_coverage,
+      verdict_status = excluded.verdict_status,
+      reason_json = excluded.reason_json,
+      evaluated_at = excluded.evaluated_at
+  `);
+  let written = 0;
+  db.exec("BEGIN");
+  try {
+    for (const r of rows) {
+      if (!r.leadId || !r.icpId) continue;
+      stmt.run(
+        r.leadId,
+        r.icpId,
+        r.accountId ?? null,
+        r.hardPass,
+        Math.min(Math.max(Number(r.fitScore) || 0, 0), 10),
+        Math.min(Math.max(Number(r.intentScore) || 0, 0), 10),
+        Math.min(Math.max(Number(r.evidenceCoverage) || 0, 0), 1),
+        r.verdictStatus,
+        r.reasons !== undefined ? JSON.stringify(r.reasons) : null,
+        nowIso,
+      );
+      written++;
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    try { db.exec("ROLLBACK"); } catch {}
+    throw err;
+  }
+  return written;
+}
+
+export function readMatchScoresByIcp(icpId: string, limit = 200): StoredMatchScore[] {
+  if (!icpId) return [];
+  const db = getLeadsDb();
+  const lim = Math.min(Math.max(Number(limit) || 200, 1), 1000);
+  const rows = db.prepare(`
+    SELECT * FROM match_scores
+    WHERE icp_id = ?
+    ORDER BY hard_pass DESC, fit_score DESC, intent_score DESC
+    LIMIT ?
+  `).all(icpId, lim) as any[];
+  return rows.map((r) => ({
+    leadId: String(r.lead_id),
+    icpId: String(r.icp_id),
+    accountId: r.account_id ? String(r.account_id) : null,
+    hardPass: Number(r.hard_pass) as -1 | 0 | 1,
+    fitScore: Number(r.fit_score) || 0,
+    intentScore: Number(r.intent_score) || 0,
+    evidenceCoverage: Number(r.evidence_coverage) || 0,
+    verdictStatus: r.verdict_status as StoredMatchScore["verdictStatus"],
+    reasons: (() => { try { return r.reason_json ? JSON.parse(r.reason_json) : null; } catch { return null; } })(),
+    evaluatedAt: String(r.evaluated_at),
+  }));
+}
+
+export function linkLeadAccountId(leadId: string, accountId: string): boolean {
+  if (!leadId || !accountId) return false;
+  const db = getLeadsDb();
+  const res = db
+    .prepare("UPDATE leads SET account_id = ? WHERE id = ? AND (account_id IS NULL OR account_id != ?)")
+    .run(accountId, leadId, accountId);
+  const changed = Number(res.changes || 0) > 0;
+  if (changed) dbMutationCounter++;
+  return changed;
+}
+
+export function readLeadsByAccountId(accountId: string, limit = 50): any[] {
+  if (!accountId) return [];
+  const db = getLeadsDb();
+  const lim = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const rows = db
+    .prepare("SELECT id, full_name, company, title, stage, review_status, score, email, account_id FROM leads WHERE account_id = ? ORDER BY updated_at DESC LIMIT ?")
+    .all(accountId, lim);
+  return rows;
 }
 
 

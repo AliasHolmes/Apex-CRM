@@ -22,13 +22,14 @@ export const COMMON_IC_ROLE_PATTERNS =
   'business analyst|partnership manager|alliances manager|' +
   'growth\\s+manager|rev(?:enue\\s+)?ops\\s+manager|revenue\\s+operations\\s+and\\s+growth\\s+manager|marketing\\s+manager|digital\\s+marketing\\s+specialist|' +
   'principal\\s+(?:software\\s+|ai\\s+|ml\\s+|data\\s+|systems?\\s+|machine\\s+learning\\s+)?engineer|' +
-  'principal\\s+product\\s+manager|principal\\s+architect|principal\\s+scientist|research\\s+scientist|applied\\s+scientist';
+  'principal\\s+product\\s+manager|principal\\s+architect|principal\\s+scientist|research\\s+scientist|applied\\s+scientist|' +
+  'software\\s+developer|(?:ai\\s+)?product\\s+engineer';
 
 /** Titles that are individual-contributor roles even when they contain "consultant" or "specialist". */
 export const STRICT_IC_REGEX = new RegExp(`\\b(?:${COMMON_IC_ROLE_PATTERNS})\\b`, 'i');
 
 export const NON_DECISION_MAKER_REGEX = new RegExp(
-  `\\b(?:specialist|consultant|${COMMON_IC_ROLE_PATTERNS})\\b`,
+  `\\b(?:specialist|consultant|advisor|adviser|${COMMON_IC_ROLE_PATTERNS})\\b`,
   'i'
 );
 
@@ -136,7 +137,7 @@ export function classifyTitle(
       );
   }
 
-  const isAmbiguousConsultantSpecialist = /\b(?:consultant|specialist)\b/i.test(cleanTitle);
+  const isAmbiguousConsultantSpecialist = /\b(?:consultant|specialist|advisor|adviser)\b/i.test(cleanTitle);
 
   if (allowsConsultantOrSpecialist && isAmbiguousConsultantSpecialist) {
     // If the contract explicitly accepts consultant/specialist, and title contains it,

@@ -301,6 +301,7 @@ export const DEFAULT_PROVIDER_COST_PER_1M: Record<string, { input: number; outpu
 
 export const DEFAULT_MODEL_COST_PER_1M: Record<string, { input: number; output: number }> = {
   // Active primary + failsafe models
+  "gemini-4-helium":         { input: 0.0, output: 0.0 }, // OmniRoute local (backend-reported model_name) -- no USD billing
   "gemini-helium-medium":    { input: 0.0, output: 0.0 }, // OmniRoute local -- no USD billing
   "gemini-helium-high":      { input: 0.0, output: 0.0 }, // OmniRoute local -- no USD billing
   "gemini-helium-low":       { input: 0.0, output: 0.0 }, // OmniRoute local -- no USD billing
@@ -328,8 +329,12 @@ export function estimateLLMCostUsd(
 ): number {
   const modelKey = (model || "").trim().toLowerCase();
   const providerKey = (provider || "").trim().toLowerCase();
+  const prefixRate = /^gemini-(?:4-)?helium\b/.test(modelKey)
+    ? { input: 0.0, output: 0.0 }
+    : undefined;
   const defaultRate =
     DEFAULT_MODEL_COST_PER_1M[modelKey] ||
+    prefixRate ||
     DEFAULT_PROVIDER_COST_PER_1M[providerKey] ||
     DEFAULT_PROVIDER_COST_PER_1M.default;
 

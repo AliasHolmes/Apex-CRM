@@ -1870,7 +1870,12 @@ async function withProviderFallback<T>(
   }
 
   if (allPrimariesOut) {
-    console.warn(`[llm] Byesu is out. Failsafe activated.`);
+    const outPrimaryNames = primaryCandidates
+      .map((p) => p.name)
+      .filter(Boolean)
+      .join(", ") || "Primary";
+    const failsafeNames = failsafeEligible.map((p) => p.name).join(", ");
+    console.warn(`[llm] Primary provider(s) out (${outPrimaryNames}). Failsafe activated (${failsafeNames}).`);
     void sendDirectLangfuseTrace({
       stage: "failsafe_activation",
       status: "error",

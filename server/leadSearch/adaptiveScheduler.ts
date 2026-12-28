@@ -25,7 +25,7 @@ export type AdaptiveScheduleDecision = {
   selected: boolean;
   score: number;
   outcomeRuns: number;
-  reason: 'quality_history' | 'exploration' | 'person_lane_guard' | 'contract_guard' | 'cold_start';
+  reason: 'quality_history' | 'exploration' | 'person_lane_guard' | 'contract_guard' | 'seed_account_guard' | 'cold_start';
   promoted?: boolean;
 };
 
@@ -485,6 +485,11 @@ export function scheduleAdaptiveRetrievalTasks(
     for (const id of bestCoverage.item.task.coveredRequirementIds || []) uncoveredRequirements.delete(id);
   }
 
+  for (const item of ranked) {
+    if ((item.task as any).seedAccountGuard === true) {
+      addSelected(item, 'seed_account_guard');
+    }
+  }
   if (tasks.some(task => task.lane === 'person') && !selected.some(item => item.task.lane === 'person')) {
     const bestPerson = ranked.find(item => item.task.lane === 'person');
     if (bestPerson) addSelected(bestPerson, 'person_lane_guard');
@@ -493,12 +498,15 @@ export function scheduleAdaptiveRetrievalTasks(
     if (selected.length >= maxTasks) break;
     addSelected(item);
   }
-  // G6: contract_guard entries are correctness constraints, not optional
+  // G6: contract_guard and seed_account_guard entries are correctness constraints, not optional
   // arms -- only trim non-guard entries. If everything is a guard, correctness
   // wins over pruning and the cap is exceeded.
   const hardCap = maxTasks + 2;
   if (selected.length > hardCap) {
-    const guards = selected.filter(s => guardedReasons.get(s.originalIndex) === 'contract_guard');
+    const guards = selected.filter(s => {
+      const reason = guardedReasons.get(s.originalIndex);
+      return reason === 'contract_guard' || reason === 'seed_account_guard';
+    });
     const others = selected.filter(s => guardedReasons.get(s.originalIndex) !== 'contract_guard')
       .sort((a, b) => b.score - a.score);
     const room = Math.max(0, hardCap - guards.length);

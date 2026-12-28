@@ -109,6 +109,40 @@ export function normalizeLinkedInUrl(rawUrl?: string): string {
   return handle ? `linkedin.com/in/${handle}` : '';
 }
 
+/**
+ * Canonical profile URL builder for persistence write sites.
+ * Strictly requires an explicit linkedin.com/in/<slug> path (rejects /pulse/
+ * article slugs, /posts/, /jobs/, /company/, and bare strings) so Apex never
+ * fabricates dead /in/<article-slug> URLs. Always includes "www." to match
+ * LinkedIn's canonical host.
+ *
+ * NOTE: normalizeLinkedInUrl() is intentionally kept unchanged for backwards
+ * compatibility with pinned tests and historical dedupe helpers.
+ */
+export function toCanonicalLinkedInProfileUrl(rawUrl?: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (!/linkedin\.com\/in\/[^/?#]+/i.test(trimmed)) return '';
+  const localeMatch = trimmed.match(
+    /(?:https?:\/\/)?(?:[a-z0-9-]+\.)?linkedin\.com\/in\/[a-z]{2}(?:-[a-z]{2,4})?\/([^/?#]+)/i,
+  );
+  const stdMatch = !localeMatch
+    ? trimmed.match(/(?:https?:\/\/)?(?:[a-z0-9-]+\.)?linkedin\.com\/in\/([^/?#]+)/i)
+    : null;
+  const rawSegment = localeMatch?.[1] || stdMatch?.[1] || '';
+  if (!rawSegment) return '';
+  let decoded = rawSegment;
+  try {
+    decoded = decodeURIComponent(rawSegment);
+  } catch {
+    decoded = rawSegment;
+  }
+  const slug = decoded.replace(/[.,;:)\]]+$/, '').trim().toLowerCase();
+  if (!isValidLinkedInHandle(slug)) return '';
+  return `https://www.linkedin.com/in/${slug}`;
+}
+
 export function extractLinkedInUsername(url?: string): string {
   return getLinkedInHandle(url);
 }

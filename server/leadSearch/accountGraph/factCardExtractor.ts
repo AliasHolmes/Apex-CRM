@@ -153,7 +153,7 @@ export async function extractCompanyFactCard(
     ? raw.businessModel
     : "other";
   const quote = String(raw.verbatimQuote || "").trim();
-  const quoteOk = quote.length >= 6 && verifyEvidencePassage(snippet, quote);
+  const quoteOk = quote.length >= 6 && verifyEvidencePassage(snippet, quote).valid;
   const confidence = Math.min(
     Math.max(Number(raw.confidence) || 0.5, 0),
     quoteOk ? 1 : 0.55,
@@ -192,7 +192,7 @@ export function persistCompanyFactCard(
   const quoteVerified = Boolean(
     card.verbatimQuote &&
       meta.rawEvidence &&
-      verifyEvidencePassage(meta.rawEvidence, card.verbatimQuote),
+      verifyEvidencePassage(meta.rawEvidence, card.verbatimQuote).valid,
   );
   const account = upsertAccount({
     accountId: resolved.accountId,
@@ -301,7 +301,7 @@ export async function extractPersonFactCard(
     ? raw.roleSeniority
     : "unknown";
   const quote = String(raw.verbatimQuote || "").trim();
-  const quoteOk = quote.length >= 6 && verifyEvidencePassage(snippet, quote);
+  const quoteOk = quote.length >= 6 && verifyEvidencePassage(snippet, quote).valid;
 
   return {
     fullName: String(raw.fullName || personHint.fullName || "").trim(),

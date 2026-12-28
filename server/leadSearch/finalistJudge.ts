@@ -377,7 +377,7 @@ export function buildFinalistJudgePrompt(
     tasteDemonstrations = `\nPAST USER DECISIONS ON SIMILAR SEARCHES (Learn from past user KEEP/REJECT decisions):\n${examples}\nIncorporate these user preferences when resolving ambiguous or borderline candidates.\n`;
   }
 
-  return `Prospect contract:\n${requirementText}\n${agencyGuidance}${tasteDemonstrations}\nCandidates:\n${candidateText}\n\nFor every listed candidate, assess every requirement. For each requirement return requirementId and status. For hard requirements with status "pass", also return evidenceId and a short verbatim evidenceQuote (5-15 words) and no reason. For hard requirements with status "fail" or "unknown", return a one-sentence reason instead. Return judgments only.`;
+  return `Prospect contract:\n${requirementText}\n${agencyGuidance}${tasteDemonstrations}\nCandidates:\n${candidateText}\n\nFor every listed candidate, assess every requirement. For each requirement return requirementId and status. For person_role, the evidenceQuote must pertain to the candidate's attributed current company (never stitch a leadership title from a different or unrelated firm). For hard requirements with status "pass", also return evidenceId and a short verbatim evidenceQuote (5-15 words) and no reason. For hard requirements with status "fail" or "unknown", return a one-sentence reason instead. Return judgments only.`;
 }
 
 const normalizePassage = (text: string): string =>

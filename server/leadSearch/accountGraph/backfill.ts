@@ -32,8 +32,11 @@ import {
   extractRootDomain,
   inferCountryFromLocationOrLinkedIn,
   isBlockedAccountNameOrDomain,
+  isLikelyFakeSynthesizedDomain,
   KNOWN_TOOL_KEYS,
   normalizeBusinessModelLabel,
+  normalizeSizeBand,
+  resolveAccountHqCountry,
   resolveCanonicalAccountKey,
 } from "./accountKey.js";
 import { classifyTitleToSeniority } from "./factCardExtractor.js";
@@ -200,6 +203,32 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
     rememberAccount(stored);
   }
 
+  // Build fast set of domains actually backed by enrichment_cache or explicit lead websites
+  const verifiedDomainSet = new Set<string>();
+  try {
+    const cacheRows = db
+      .prepare(`SELECT normalized_url FROM enrichment_cache WHERE normalized_url IS NOT NULL`)
+      .all() as Array<{ normalized_url: string }>;
+    for (const r of cacheRows) {
+      const d = extractRootDomain(r.normalized_url);
+      if (d) verifiedDomainSet.add(d);
+    }
+  } catch {}
+  try {
+    const webLeads = db.prepare(`SELECT payload FROM leads`).all() as Array<{ payload: string }>;
+    for (const wl of webLeads) {
+      const p = safeParseJson<Record<string, any>>(wl.payload, {});
+      const w = String(
+        p.profile?.contactDetails?.website ||
+          p.contactDetails?.website ||
+          p.profile?.companyWebsite ||
+          "",
+      ).trim();
+      const d = extractRootDomain(w);
+      if (d) verifiedDomainSet.add(d);
+    }
+  } catch {}
+
   // 1. Backfill verified accounts & facts from company_profiles
   const profileRows = db
     .prepare(
@@ -213,7 +242,15 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
   for (const row of profileRows) {
     const rawKey = String(row.company_key || "").trim();
     const rawName = String(row.company_name || "").trim();
-    const domain = extractRootDomain(rawKey);
+    const rawDomain = extractRootDomain(rawKey);
+    const domain =
+      rawDomain &&
+      !isLikelyFakeSynthesizedDomain(rawDomain, rawName) &&
+      (verifiedDomainSet.has(rawDomain) || rawDomain.length < 25)
+        ? rawDomain
+        : null;
+    const domainProvenance =
+      domain && verifiedDomainSet.has(domain) ? "verified_scrape" : domain ? "explicit" : "guessed";
     if (!domain && isBlockedAccountNameOrDomain(rawName, rawKey)) {
       report.blockedProfilesSkipped++;
       continue;
@@ -221,6 +258,7 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
     const resolved = resolveCanonicalAccountKey({
       domain,
       companyName: rawName || rawKey,
+      domainProvenance,
     });
     if (!resolved) {
       report.blockedProfilesSkipped++;
@@ -228,6 +266,12 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
     }
     const bm = normalizeBusinessModel(row.business_model);
     const verified = Boolean(row.quote_verified);
+    const quote = String(row.evidence_quote || "").trim();
+    const sizeBand = normalizeSizeBand(`${row.primary_offering || ""} ${quote}`);
+    const hqRes = resolveAccountHqCountry({
+      verifiedRootDomain: resolved.rootDomain,
+      displayName: resolved.displayName,
+    });
     const stored = safeUpsertAccount({
       accountId: resolved.accountId,
       rootDomain: resolved.rootDomain,
@@ -235,6 +279,8 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
       displayName: resolved.displayName,
       businessModel: bm,
       industry: row.industry ? String(row.industry).trim() : null,
+      hqCountry: hqRes.country,
+      sizeBand,
       primaryOffering: row.primary_offering ? String(row.primary_offering).trim() : null,
       orgStatus: verified ? "verified" : "provisional",
       sourceUrl: resolved.rootDomain ? `https://${resolved.rootDomain}` : null,
@@ -243,7 +289,6 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
     });
     if (!stored) continue;
 
-    const quote = String(row.evidence_quote || "").trim();
     if (bm) {
       pendingFacts.push({
         accountId: stored.accountId,
@@ -280,17 +325,31 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
     report.attributionVerdictsRead = verdictRows.length;
     for (const row of verdictRows) {
       const parsed = safeParseJson<Record<string, any>>(row.result_json, {});
-      const domain = extractRootDomain(parsed.companyDomain || row.company_key);
+      const rawDomain = extractRootDomain(parsed.companyDomain || row.company_key);
       const rawName = String(parsed.companyName || row.company_key || "").trim();
+      const domain =
+        rawDomain &&
+        parsed.domainProvenance !== "guessed" &&
+        !isLikelyFakeSynthesizedDomain(rawDomain, rawName) &&
+        (verifiedDomainSet.has(rawDomain) || parsed.domainProvenance === "explicit" || parsed.domainProvenance === "evidence_url")
+          ? rawDomain
+          : null;
       if (!domain && isBlockedAccountNameOrDomain(rawName, row.company_key)) continue;
       const resolved = resolveCanonicalAccountKey({
         domain,
         companyName: rawName || domain || "",
+        domainProvenance: domain ? "explicit" : "guessed",
       });
       if (!resolved) continue;
       const bm = normalizeBusinessModel(parsed.businessModel);
       const quote = String(parsed.verbatimEvidenceQuote || parsed.evidenceQuote || "").trim();
       const verified = Boolean(parsed.quoteVerified || quote.length >= 12);
+      const sizeBand = normalizeSizeBand(parsed.sizeBand || `${parsed.primaryOffering || ""} ${quote}`);
+      const hqRes = resolveAccountHqCountry({
+        verifiedRootDomain: resolved.rootDomain,
+        displayName: resolved.displayName,
+        attributionHqCountry: verified ? parsed.hqCountry : null,
+      });
       const stored = safeUpsertAccount({
         accountId: resolved.accountId,
         rootDomain: resolved.rootDomain,
@@ -298,6 +357,8 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
         displayName: resolved.displayName,
         businessModel: bm,
         industry: parsed.industry ? String(parsed.industry).trim() : null,
+        hqCountry: hqRes.country,
+        sizeBand,
         primaryOffering: parsed.primaryOffering ? String(parsed.primaryOffering).trim() : null,
         orgStatus: verified && bm ? "verified" : "provisional",
         sourceUrl: resolved.rootDomain ? `https://${resolved.rootDomain}` : null,
@@ -466,14 +527,17 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
         attribution.companyName ||
         "",
     ).trim();
-    const rawWebsite = String(
-      attribution.companyDomain ||
-        payload.companyDomain ||
-        profile.contactDetails?.website ||
+    const explicitWebsite = String(
+      profile.contactDetails?.website ||
         payload.contactDetails?.website ||
         profile.companyWebsite ||
         "",
     ).trim();
+    const trustedAttrDom =
+      attribution.domainProvenance && attribution.domainProvenance !== "guessed"
+        ? String(attribution.companyDomain || "").trim()
+        : "";
+    const rawWebsite = explicitWebsite || trustedAttrDom || (attribution.domainProvenance !== "guessed" ? String(payload.companyDomain || "").trim() : "");
     const liUrl = String(
       profile.contactDetails?.linkedinUrl ||
         payload.contactDetails?.linkedinUrl ||
@@ -487,7 +551,12 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
 
     const location = String(profile.location || payload.location || "").trim();
     const inferredCountry = inferCanonicalCountry(location, liUrl);
-    const domain = extractRootDomain(rawWebsite);
+    const rawDom = extractRootDomain(rawWebsite);
+    const domain =
+      rawDom && !isLikelyFakeSynthesizedDomain(rawDom, rawCompany) ? rawDom : null;
+    const sizeBand = normalizeSizeBand(
+      profile.companySizeEst || payload.companyAccount?.employeeCount || attribution.sizeBand || "",
+    );
     const fullName = String(lead.full_name || payload.fullName || profile.fullName || "").trim();
     const title = String(lead.title || profile.headline || payload.currentTitle || "").trim();
 
@@ -520,6 +589,7 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
             businessModel: attrBm,
             industry: attrIndustry,
             hqCountry: inferredCountry,
+            sizeBand,
             primaryOffering: attrOffering,
             orgStatus: attrBm && attrVerified ? "verified" : "provisional",
             sourceUrl: `https://${domain}`,
@@ -558,6 +628,7 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
               businessModel: attrBm,
               industry: attrIndustry,
               hqCountry: inferredCountry,
+              sizeBand,
               primaryOffering: attrOffering,
               orgStatus: attrBm && attrVerified ? "verified" : "provisional",
               ttlDays: 90,
@@ -581,7 +652,8 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
         const needsModel = !existingAcc.businessModel && Boolean(attrBm);
         const needsInd = !existingAcc.industry && Boolean(attrIndustry);
         const needsOff = !existingAcc.primaryOffering && Boolean(attrOffering);
-        if (needsCountry || needsModel || needsInd || needsOff) {
+        const needsSize = !existingAcc.sizeBand && Boolean(sizeBand);
+        if (needsCountry || needsModel || needsInd || needsOff || needsSize) {
           safeUpsertAccount({
             accountId: existingAcc.accountId,
             rootDomain: existingAcc.rootDomain,
@@ -590,6 +662,7 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
             businessModel: existingAcc.businessModel || attrBm,
             industry: existingAcc.industry || attrIndustry,
             hqCountry: existingAcc.hqCountry || inferredCountry,
+            sizeBand: existingAcc.sizeBand || sizeBand,
             primaryOffering: existingAcc.primaryOffering || attrOffering,
             orgStatus: attrBm && attrVerified ? "verified" : existingAcc.orgStatus,
             sourceUrl: existingAcc.sourceUrl,
@@ -692,6 +765,41 @@ export function backfillAccountGraphFromLegacy(): BackfillReport {
       accountId: matchedAccountId,
       quote: String(attrQuote || `${fullName} - ${title}`).slice(0, 240),
     });
+  }
+
+  // Recompute account hq_country with precedence + majority vote across all linked leads
+  const leadCountriesByAccount = new Map<string, string[]>();
+  for (const meta of leadMetaById.values()) {
+    if (!meta.accountId || !meta.country) continue;
+    const list = leadCountriesByAccount.get(meta.accountId) || [];
+    list.push(meta.country);
+    leadCountriesByAccount.set(meta.accountId, list);
+  }
+  for (const [accountId, countries] of leadCountriesByAccount.entries()) {
+    const acc = accountById.get(accountId);
+    if (!acc || acc.orgStatus === "blocked") continue;
+    const hqRes = resolveAccountHqCountry({
+      verifiedRootDomain: acc.rootDomain,
+      displayName: acc.displayName,
+      leadCountries: countries,
+    });
+    if (hqRes.country && hqRes.country !== acc.hqCountry) {
+      safeUpsertAccount({
+        accountId: acc.accountId,
+        rootDomain: acc.rootDomain,
+        canonicalName: acc.canonicalName,
+        displayName: acc.displayName,
+        businessModel: acc.businessModel,
+        industry: acc.industry,
+        hqCountry: hqRes.country,
+        sizeBand: acc.sizeBand,
+        primaryOffering: acc.primaryOffering,
+        orgStatus: acc.orgStatus,
+        sourceUrl: acc.sourceUrl,
+        ttlDays: 90,
+        incomingVerified: false,
+      });
+    }
   }
 
   // Persist all gathered facts in bounded batches

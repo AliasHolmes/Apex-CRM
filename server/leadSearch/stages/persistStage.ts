@@ -8,6 +8,7 @@ import {
   computeRequirementsFingerprint,
 } from "../../db.js";
 import { canonicalLinkedInIdentity } from "../../services/linkedinEvidence.js";
+import { annotateLeadsLinkedInLiveness } from "../linkedinLiveness.js";
 import { mapCandidateToPersistedLead, stampDiscoveryContext } from "../leadMapping.js";
 import { deriveContractDomainCluster } from "../adaptiveScheduler.js";
 import type { SessionContext } from "../pipelineTypes.js";
@@ -52,6 +53,14 @@ export async function executePersistStage(
   const { sessionId, promptQuery, targetLimit } = config;
 
   const now = new Date().toISOString();
+  const livenessStats = await annotateLeadsLinkedInLiveness(finalLeads, {
+    maxLeads: 20,
+    signal: state.abortController?.signal,
+    logEvent,
+  });
+  if (stats && livenessStats.checked > 0) {
+    (stats as any).linkedinLiveness = livenessStats;
+  }
   stampDiscoveryContext(finalLeads, {
     requirementsFingerprint: computeRequirementsFingerprint(config.contract?.requirements),
     domainCluster: deriveContractDomainCluster(config.contract, promptQuery),

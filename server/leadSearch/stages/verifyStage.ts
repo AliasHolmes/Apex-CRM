@@ -1,6 +1,6 @@
 import {
   extractLinkedInUsername,
-  normalizeLinkedInUrl,
+  toCanonicalLinkedInProfileUrl,
   canonicalLinkedInIdentity,
 } from "../../services/linkedinEvidence.js";
 import { verifyDecisionMakerFromEvidence } from "../verification.js";
@@ -174,12 +174,12 @@ export async function executeVerifyStage(
     const rawUrl = lead.contactDetails?.linkedinUrl;
     if (rawUrl) {
       const unwrapped = unwrapRedirectUrl(rawUrl);
-      const normalized = normalizeLinkedInUrl(unwrapped);
-      if (normalized) {
-        lead.contactDetails.linkedinUrl = `https://${normalized}`;
-      } else if (!extractLinkedInUsername(unwrapped)) {
+      const canonical = toCanonicalLinkedInProfileUrl(unwrapped);
+      if (canonical) {
+        lead.contactDetails.linkedinUrl = canonical;
+      } else {
         // Preserve the original value for diagnostics; downstream consumers read
-        // the cleared contactDetails field.
+        // the cleared contactDetails field. Never fabricate /in/<slug> from /pulse/ or bare strings.
         lead._originalLinkedinUrl = rawUrl;
         if (lead.contactDetails) lead.contactDetails.linkedinUrl = "";
       }

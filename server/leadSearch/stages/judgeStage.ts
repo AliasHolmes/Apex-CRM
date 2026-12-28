@@ -200,6 +200,19 @@ export function evaluatePrimaryAdmission(
       reason: `Company attribution found the company ${attr.queryAlignment} to the brief (${attr.businessModel || "unknown model"}); judge pass overridden.`,
     };
   }
+  if (
+    attr &&
+    !attr.fromStoredProfile &&
+    attr.verdict === "unverified" &&
+    /\b(?:unrelated|contradict|not\s+an?\s+agency|only\s+shows\s+unrelated|no\s+evidence\s+of)\b/i.test(
+      String(attr.reason || ""),
+    )
+  ) {
+    return {
+      admit: false,
+      reason: `Company attribution is unverified with conflicting evidence (${String(attr.reason || "").slice(0, 120)}); judge pass overridden.`,
+    };
+  }
   return { admit: true };
 }
 

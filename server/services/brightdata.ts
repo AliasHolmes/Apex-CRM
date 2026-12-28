@@ -2813,10 +2813,15 @@ export async function brightDataSearch(
         return searchResults;
       } catch (error) {
         const classified = classifyBrightDataError(error);
+        const isGoogleTimeout =
+          engine === "google" &&
+          allowBingFallback &&
+          /timed?\s*out/i.test(String(classified.message || ""));
         const isBotChallenge =
           classified.reasonCode === "target_blocked" ||
           (classified.reasonCode === "target_transient" &&
-            classified.retryable === false);
+            classified.retryable === false) ||
+          isGoogleTimeout;
 
         if (engine === "google" && isBotChallenge) {
           googleSerpChallengeCount++;
@@ -2962,7 +2967,12 @@ export async function brightDataSearchBatch(
           }
 
           const textResult = textFromToolResult(toolResult);
-          if (!textResult) return resultsMap;
+          if (!textResult) {
+            throw new BrightDataError(
+              `Empty response body from Bright Data search_engine_batch (${engine})`,
+              { reasonCode: "empty_body_transient", retryable: false },
+            );
+          }
 
           let parsed: any;
           try {

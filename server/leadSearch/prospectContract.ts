@@ -882,6 +882,7 @@ export function buildDeterministicProspectContract(brief: string, spec: Partial<
     if (CONJUNCTION_STOP_PATTERN.test(v)) return false;
     if (COMPANY_TITLE_PREFIX_PATTERN.test(v)) return false;
     if (JUNK_TERM_PATTERN.test(v)) return false;
+    if (/^exclude(?:s|d|ing)?\b/i.test(v)) return false;
     // Buying-clause fragments ("UK who use Clay", "talk about ... deliverability",
     // "looking to adopt generative AI") are context, not company types.
     if (/\bwho\s+(?:use|talk|need|want|require|adopt|care|post|share|write)\b/i.test(v)) return false;
@@ -957,7 +958,9 @@ export function buildDeterministicProspectContract(brief: string, spec: Partial<
     /\b(?:who\s+(?:post|share|write|talk|discuss|speak|publish)(?:s|ed|ing)?(?:\s+about)?|post(?:ing|s)?(?:\s+about)?|sharing|discussing)\s+([^.]+)/i
   );
   let intentClauseTopics: string[] = [];
-  let briefForCompanySegmentation = clean(brief);
+  let briefForCompanySegmentation = clean(brief)
+    .replace(/,?\s*\bexclude(?:s|d|ing)?\s+[^.;]+/gi, '')
+    .trim();
   if (postAboutMatch) {
     const clauseText = postAboutMatch[1].trim();
     intentClauseTopics = clauseText
@@ -976,13 +979,17 @@ export function buildDeterministicProspectContract(brief: string, spec: Partial<
   const functionalRoleMatch =
     clean(brief).match(new RegExp(`\\b(?:${FUNCTION_ALT})\\s+(?:${ROLE_ALT}|managers?|leads?|officers?|buyers?)\\b`, 'i'))?.[0] || '';
   const prepAtCompanyMatch = briefForCompanySegmentation.match(
-    /\b(?:at|for)\s+(?:an?\s+)?([^,.]+?)(?=\s+(?:with|in|near|from|located|who|having|\d+|,|\.|$))/i
+    /\b(?:at|for)\s+(?:an?\s+)?([^,.]+?)(?=\s+(?:with|in|near|from|located|who|having)\b|\s+\d+|[,.]|$)/i
   )?.[1]?.trim() || '';
   const prepOfCompanyMatch = briefForCompanySegmentation.match(
-    new RegExp(`\\b(?:${ROLE_ALT})\\b\\s+(?:of)\\s+(?:an?\\s+)?([^,.]+?)(?=\\s+(?:with|in|near|from|located|who|having|\\d+|,|\\.|$))`, 'i')
+    new RegExp(`\\b(?:${ROLE_ALT})\\b\\s+(?:of)\\s+(?:an?\\s+)?([^,.]+?)(?=\\s+(?:at|for|with|in|near|from|located|who|having)\\b|\\s+\\d+|[,.]|$)`, 'i')
   )?.[1]?.trim() || '';
   const prepCompanyMatch = prepAtCompanyMatch || (
-    prepOfCompanyMatch && (ORG_NOUN_RE.test(prepOfCompanyMatch) || !FUNCTIONAL_AREA_PATTERN.test(prepOfCompanyMatch)) && !/\b(?:ai|governance|strategy|operations|engineering|sales|marketing|finance|product|hr|compliance|risk|safety)\b/i.test(prepOfCompanyMatch)
+    prepOfCompanyMatch && (
+      ORG_NOUN_RE.test(prepOfCompanyMatch) ||
+      (!FUNCTIONAL_AREA_PATTERN.test(prepOfCompanyMatch) &&
+        !/\b(?:ai|governance|strategy|operations|engineering|sales|marketing|finance|product|hr|compliance|risk|safety)\b/i.test(prepOfCompanyMatch))
+    )
       ? prepOfCompanyMatch
       : ''
   );

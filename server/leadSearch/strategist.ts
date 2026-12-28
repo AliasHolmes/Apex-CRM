@@ -141,12 +141,24 @@ export function normalizeQueryPlanItems(input: unknown): SearchQueryPlanItem[] {
     .filter((item: SearchQueryPlanItem) => item.query);
 }
 
-export function toLinkedInSearchQuery(item: SearchQueryPlanItem) {
+export function toLinkedInSearchQuery(
+  item: SearchQueryPlanItem & { excludeNonProfilePaths?: boolean },
+) {
   const query = sanitizeQueryText(item.query);
   if (!query) return '';
   if (item.lane === 'signal' || item.lane === 'account') return query;
-  if (/^site:linkedin\.com/i.test(query)) return query;
-  return `site:linkedin.com/in/ ${query}`;
+  if (/^site:linkedin\.com/i.test(query)) {
+    if (
+      item.excludeNonProfilePaths &&
+      /^site:linkedin\.com\/in\//i.test(query) &&
+      !/\s-inurl:(?:posts|jobs|company)\b/i.test(query)
+    ) {
+      return `${query} -inurl:posts -inurl:jobs -inurl:company`;
+    }
+    return query;
+  }
+  const base = `site:linkedin.com/in/ ${query}`;
+  return item.excludeNonProfilePaths ? `${base} -inurl:posts -inurl:jobs -inurl:company` : base;
 }
 
 import type { DatasetFilter, DatasetFilterLeaf } from '../services/brightdata.js';

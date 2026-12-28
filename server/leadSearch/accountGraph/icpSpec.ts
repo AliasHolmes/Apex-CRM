@@ -11,9 +11,13 @@ import { resolveGeo, classifyQueryComplexity } from "../queryUnderstanding.js";
 import { isAgencyContract } from "../prospectContract.js";
 import { getIcpSpec, upsertIcpSpec, type StoredAccount, type StoredAccountFact } from "../../db.js";
 import type { CompanyBusinessModel } from "../companyAttribution.js";
-import { normalizeGeoCountry } from "./accountKey.js";
+import {
+  isGiantEnterpriseAccount,
+  isSynthesizedJunkAccount,
+  normalizeGeoCountry,
+} from "./accountKey.js";
 
-export const ICP_COMPILER_VERSION = "icp-v1";
+export const ICP_COMPILER_VERSION = "icp-v2";
 
 export type RoleSeniority =
   | "founder"
@@ -27,7 +31,7 @@ export type RoleSeniority =
 
 export type IcpSpec = {
   icpId: string;
-  version: "icp-v1";
+  version: "icp-v1" | "icp-v2";
   rawBrief: string;
   orgTypes: string[];
   allowedBusinessModels: CompanyBusinessModel[];
@@ -94,10 +98,23 @@ const KNOWN_TOOLS = [
 
 export function buildDeterministicIcpSpec(brief: string): IcpSpec {
   const rawBrief = String(brief || "").replace(/\s+/g, " ").trim();
-  const lower = rawBrief.toLowerCase();
+  // Strip explicit "exclude ..." clauses before extracting positive predicates so
+  // e.g. "exclude solo consultants and SaaS vendors" never pollutes industries/orgTypes.
+  const excludeMatches = Array.from(rawBrief.matchAll(/\bexclude(?:s|d|ing)?\s+([^.;]+)/gi));
+  const excludeTokens = excludeMatches.flatMap((m) =>
+    m[1]
+      .split(/,|\band\b|\bor\b/i)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.length >= 2),
+  );
+  const positiveBrief = rawBrief
+    .replace(/,?\s*\bexclude(?:s|d|ing)?\s+[^.;]+/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const lower = positiveBrief.toLowerCase();
   const icpId = computeIcpId(rawBrief);
-  const agency = isAgencyContract(rawBrief);
-  const geo = resolveGeo(rawBrief);
+  const agency = isAgencyContract(positiveBrief);
+  const geo = resolveGeo(positiveBrief);
   const geoCountries = geo.countries && geo.countries.length > 0
     ? geo.countries
     : geo.countryAnchor
@@ -105,17 +122,17 @@ export function buildDeterministicIcpSpec(brief: string): IcpSpec {
       : [];
 
   const roleSeniorities: RoleSeniority[] = [];
-  if (/\b(founders?|co-?founders?)\b/i.test(rawBrief)) roleSeniorities.push("founder");
-  if (/\b(ceos?|ctos?|cmos?|coos?|cfos?|cros?|c-?suite|chief\s+\w+)\b/i.test(rawBrief)) roleSeniorities.push("c_suite");
-  if (/\b(owners?|managing\s+partners?|partners?|proprietors?|presidents?)\b/i.test(rawBrief)) roleSeniorities.push("owner_partner");
-  if (/\b(vps?|vice\s+presidents?)\b/i.test(rawBrief)) roleSeniorities.push("vp");
-  if (/\b(managing\s+directors?|directors?)\b/i.test(rawBrief)) roleSeniorities.push("director");
-  if (/\bheads?\s+of\b/i.test(rawBrief)) roleSeniorities.push("head");
+  if (/\b(founders?|co-?founders?)\b/i.test(positiveBrief)) roleSeniorities.push("founder");
+  if (/\b(ceos?|ctos?|cmos?|coos?|cfos?|cros?|c-?suite|chief\s+\w+)\b/i.test(positiveBrief)) roleSeniorities.push("c_suite");
+  if (/\b(owners?|managing\s+partners?|partners?|proprietors?|presidents?)\b/i.test(positiveBrief)) roleSeniorities.push("owner_partner");
+  if (/\b(vps?|vice\s+presidents?)\b/i.test(positiveBrief)) roleSeniorities.push("vp");
+  if (/\b(managing\s+directors?|directors?)\b/i.test(positiveBrief)) roleSeniorities.push("director");
+  if (/\bheads?\s+of\b/i.test(positiveBrief)) roleSeniorities.push("head");
   if (roleSeniorities.length === 0) {
     roleSeniorities.push("founder", "c_suite", "owner_partner", "director");
   }
 
-  const sizeMatch = rawBrief.match(
+  const sizeMatch = positiveBrief.match(
     /\b(\d+)(?:\s*(?:[-\u2013\u2014]|\bto\b)\s*(\d+)|\s*\+)?\s+(?:employees?|staff|people|person)\b/i,
   );
   const sizeRange = sizeMatch
@@ -126,7 +143,7 @@ export function buildDeterministicIcpSpec(brief: string): IcpSpec {
     : undefined;
 
   const requiredTools = KNOWN_TOOLS.filter((tool) =>
-    new RegExp(`\\b${tool}\\b`, "i").test(rawBrief),
+    new RegExp(`\\b${tool}\\b`, "i").test(positiveBrief),
   );
 
   const signalPredicates: IcpSpec["signalPredicates"] = [];
@@ -136,14 +153,6 @@ export function buildDeterministicIcpSpec(brief: string): IcpSpec {
   for (const tool of requiredTools) {
     signalPredicates.push({ key: `uses_tool:${tool}`, label: `Uses ${tool}`, required: false });
   }
-
-  const excludeClause = rawBrief.match(/\bexclude\s+([^.;]+)/i)?.[1] || "";
-  const excludeTokens = excludeClause
-    ? excludeClause
-        .split(/,|\band\b|\bor\b/i)
-        .map((s) => s.trim().toLowerCase())
-        .filter((s) => s.length >= 2)
-    : [];
 
   const allowedBusinessModels: CompanyBusinessModel[] = agency
     ? ["b2b_services"]
@@ -157,12 +166,13 @@ export function buildDeterministicIcpSpec(brief: string): IcpSpec {
   if (/\boutbound\b/i.test(lower)) orgTypes.push("outbound_agency");
   if (/\bai\b/i.test(lower) && agency) orgTypes.push("ai_agency");
   if (/\bshopify|ecommerce|e-commerce\b/i.test(lower)) orgTypes.push("ecommerce_agency");
+  if (/\bmanaged\s+it\b/i.test(lower)) orgTypes.push("managed_it_services");
   if (/\bsaas\b/i.test(lower) && !agency) orgTypes.push("b2b_saas");
   if (orgTypes.length === 0 && agency) orgTypes.push("b2b_agency");
 
-  const complexity = classifyQueryComplexity(rawBrief);
+  const complexity = classifyQueryComplexity(positiveBrief);
   const industries: string[] = [];
-  for (const ind of ["b2b", "saas", "fintech", "healthcare", "dental", "legal", "ecommerce", "ai", "marketing", "biotech", "manufacturing"]) {
+  for (const ind of ["b2b", "saas", "fintech", "healthcare", "dental", "legal", "ecommerce", "ai", "marketing", "biotech", "manufacturing", "managed it"]) {
     if (new RegExp(`\\b${ind}\\b`, "i").test(lower)) industries.push(ind);
   }
   if (industries.length === 0 && complexity.tier !== "vague") {
@@ -173,7 +183,7 @@ export function buildDeterministicIcpSpec(brief: string): IcpSpec {
 
   return {
     icpId,
-    version: "icp-v1",
+    version: "icp-v2",
     rawBrief,
     orgTypes,
     allowedBusinessModels,
@@ -356,6 +366,32 @@ export function evaluateAccountAgainstIcp(
       needsReferee: false,
     };
   }
+  if (isSynthesizedJunkAccount(account.displayName, account.rootDomain)) {
+    return {
+      status: "fail",
+      confidence: 0.95,
+      fitScore: 0,
+      intentScore: 0,
+      evidenceCoverage: 1,
+      reasons: ["synthesized_junk_account"],
+      needsReferee: false,
+    };
+  }
+  if (
+    spec.sizeRange?.max !== undefined &&
+    spec.sizeRange.max <= 250 &&
+    isGiantEnterpriseAccount(account.displayName, account.rootDomain)
+  ) {
+    return {
+      status: "fail",
+      confidence: 0.98,
+      fitScore: 0.5,
+      intentScore: 0,
+      evidenceCoverage: 1,
+      reasons: ["enterprise_exceeds_size_range"],
+      needsReferee: false,
+    };
+  }
 
   const reasons: string[] = [];
   let checksTotal = 0;
@@ -428,11 +464,14 @@ export function evaluateAccountAgainstIcp(
     }
   }
 
-  // Industry / orgType lexical grounding
+  // Industry / orgType lexical grounding (strict word boundaries so "ai" never matches "training" or "email")
   let indScore = 0.6;
   if (spec.industries.length > 0) {
     checksTotal++;
-    const hit = spec.industries.some((i) => textBlob.includes(i));
+    const hit = spec.industries.some((i) => {
+      const escaped = i.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      return new RegExp(`\\b${escaped}\\b`, "i").test(textBlob);
+    });
     if (hit) {
       checksGrounded++;
       indScore = 1.0;
@@ -444,8 +483,8 @@ export function evaluateAccountAgainstIcp(
     }
   }
 
-  // Headcount overlap (soft)
-  let sizeScore = 0.5;
+  // Headcount overlap (soft, honest when missing)
+  let sizeScore = 0.25;
   if (spec.sizeRange) {
     const parsedBand = parseSizeBand(account.sizeBand);
     if (parsedBand) {
@@ -454,7 +493,11 @@ export function evaluateAccountAgainstIcp(
         (parsedBand.max === undefined || spec.sizeRange.min === undefined || parsedBand.max >= spec.sizeRange.min);
       sizeScore = overlaps ? 1.0 : 0.25;
       reasons.push(overlaps ? "size_pass" : "size_mismatch_soft");
+    } else {
+      reasons.push("size_unknown");
     }
+  } else {
+    sizeScore = 0.7;
   }
 
   // Intent signals (freshness-weighted facts)
@@ -468,14 +511,19 @@ export function evaluateAccountAgainstIcp(
       reasons.push(`signal_hit:${sig.key}`);
     }
   }
+  const hasUnverifiedSignals = spec.signalPredicates.length > 0 && signalHits === 0;
+  if (hasUnverifiedSignals) {
+    reasons.push("signals_unverified");
+  }
   const intentScore =
     spec.signalPredicates.length > 0
       ? Number(Math.min(10, (signalHits / spec.signalPredicates.length) * 8 + (signalHits > 0 ? 2 : 0)).toFixed(2))
       : 5.0;
 
   const coverage = checksTotal > 0 ? Number((checksGrounded / checksTotal).toFixed(2)) : 1.0;
+  const signalPenalty = hasUnverifiedSignals ? 0.9 : 0;
   const fitScore = Number(
-    Math.min(10, Math.max(0, bmScore * 4.5 + indScore * 3.5 + sizeScore * 2.0)).toFixed(2),
+    Math.min(10, Math.max(0, bmScore * 4.5 + indScore * 3.5 + sizeScore * 2.0 - signalPenalty)).toFixed(2),
   );
 
   const hasUnknown = reasons.some((r) => r.includes(":unknown") || r.includes("ambiguous"));
@@ -586,8 +634,12 @@ export function evaluatePersonAgainstIcp(
   const hardPass: -1 | 0 | 1 =
     accountEval.status === "pass" && rolePass === 1 ? 1 : -1;
 
+  const hasUnverifiedSoft =
+    accountEval.reasons.includes("size_unknown") ||
+    accountEval.reasons.includes("signals_unverified") ||
+    (spec.geoCountries.length > 0 && geoMatch === null);
   const verdictStatus: PersonEvalResult["verdictStatus"] =
-    hardPass === 1 && coverage >= 0.85 && !needsReferee
+    hardPass === 1 && coverage >= 0.85 && !needsReferee && !hasUnverifiedSoft
       ? "qualified"
       : hardPass === 1
         ? "qualified_partial"

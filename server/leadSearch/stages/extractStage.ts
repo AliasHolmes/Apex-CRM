@@ -29,6 +29,7 @@ import { inferTavilyEvidenceQuality } from "../evidence.js";
 import {
   extractLinkedInUsername,
   normalizeLinkedInUrl,
+  toCanonicalLinkedInProfileUrl,
   canonicalLinkedInIdentity,
 } from "../../services/linkedinEvidence.js";
 import {
@@ -1618,9 +1619,9 @@ Evidence:
     .map((lead: any) => {
     if (lead?.contactDetails?.linkedinUrl) {
       const unwrapped = unwrapRedirectUrl(lead.contactDetails.linkedinUrl);
-      const normalized = normalizeLinkedInUrl(unwrapped);
-      if (normalized) {
-        lead.contactDetails.linkedinUrl = `https://${normalized}`;
+      const canonical = toCanonicalLinkedInProfileUrl(unwrapped);
+      if (canonical) {
+        lead.contactDetails.linkedinUrl = canonical;
       }
       const handle = getLinkedInHandle(lead.contactDetails.linkedinUrl);
       const rawMatch = lead.contactDetails.linkedinUrl.match(/linkedin\.com\/in\/([^/?#]+)/i);

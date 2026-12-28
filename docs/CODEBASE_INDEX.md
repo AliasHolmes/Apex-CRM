@@ -3,7 +3,7 @@
 Generated: 2026-11-04 - Scope: all first-party code under `src/`, `server/`, `scripts/`, `test/`
 (excludes `node_modules/`, `dist/`, `.apex-data/`)
 
-> Every count below reflects the working tree as of 2026-12-27 (Schema v32; see Sections 9.45-9.47)
+> Every count below reflects the working tree as of 2026-12-28 (Schema v32; see Sections 9.45-9.50)
 > and includes ADR-0018 (compiler token headroom expansion, dynamic 150s-180s
 > single-candidate timeout scaling, canonical isTransientLLMError retry unification, and nuance-preserving
 > multi-anchor evidence windowing across 24k chars without profile category deletions),
@@ -14,8 +14,8 @@ Generated: 2026-11-04 - Scope: all first-party code under `src/`, `server/`, `sc
 > the 2026-12-24 session efficiency optimization passes 1 & 2 (Section 9.46), and
 > the 2026-12-27 Account-First Entity Graph + Typed IcpSpec + Zero-Thinking Fact-Card Ingest with Schema v32 (Section 9.47).
 > `tsc --noEmit` passes with 0 errors (verified 2026-12-27).
-> `npm test` on 2026-12-27: **1,514 pass / 0 fail**, exit 0 across **213 suites**
-> (216 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts`; 221 files in `test/`).
+> `npm test` on 2026-12-28: **1,534 pass / 0 fail**, exit 0 across **213 suites**
+> (218 top-level `.test.ts` files plus `test/queryIntelligence.eval.ts`; 223 files in `test/`).
 > Line counts are physical lines (blank lines included).
 > Re-measured 2026-11-26 against modified targets on `main` (Schema v30); see Sections 9.14, 9.35, 9.39, 9.40, 9.42, and 9.43.
 
@@ -1236,6 +1236,16 @@ After updating local OmniRoute (`http://localhost:20128/v1`, `373` models), `gem
 - **`server/leadSearch/telemetry.ts`**: Added `$0.00` local OmniRoute entries for `gemini-helium-medium`, `gemini-helium-high`, and `gemini-helium-low` in `DEFAULT_MODEL_COST_PER_1M`, retaining `gemini-4-hydrogen-sonar` for historical replay.
 - **`.env` & `.env.example`**: Switched `OPENAI_MODEL="gemini-helium-medium"`.
 - **Tests & Docs**: Updated `byesuProvider.test.ts`, `llmFallback.test.ts`, `llmRetryUsageAccumulation.test.ts`, `stallDetectionAndRetry.test.ts`, `CONTEXT.md`, `README.md`, `docs/CODEBASE_INDEX.md`, and dated amendment notes in ADRs `0016`, `0017`, and `0019`.
+
+### 9.50 Session `d7253676` Fixes, LinkedIn `404` Hardening, Live DB Quarantine & Round-1 Seed Slots (2026-12-28)
+
+Deep swarm-audited remediation of session `d7253676-ce96-416a-8e0a-e23ca2bf5685` (`423.0s`, `20/20`, `50/50` LLM success on `gemini-4-helium`), LinkedIn `404` URLs, live graph hygiene, and Phase 4+5 latency:
+
+- **Grounding & Provenance (`factCardExtractor.ts`, `companyAttribution.ts`, `accountKey.ts`, `hybridCoordinator.ts`, `backfill.ts`)**: Fixed all 3 `verifyEvidencePassage(...).valid` checks in `factCardExtractor.ts` (previously truthy object bypassing ADR-0015 verification); added `domainProvenance` (`guessed` emits `companyDomain: ""` and `guess:` internal key; `sanitizeDomainGuess()` kept exported & unchanged), `hqCountry`, and `sizeBand` to `companyAttribution.ts`; added `isLikelyFakeSynthesizedDomain`, `normalizeSizeBand`, and precedence-ordered `resolveAccountHqCountry` (ccTLD > legal/name marker > attribution HQ > strict lead majority vote) in `accountKey.ts`; fixed duplicate `const quote` and wired `sizeBand` + majority-vote `hq_country` in `backfill.ts`.
+- **Contract, Roles, Quality & Two-Tier Locations (`prospectContract.ts`, `titleResolution.ts`, `titleTriage.ts`, `profileQuality.ts`, `finalistJudge.ts`, `judgeStage.ts`, `locationResolution.ts`, `leadMapping.ts`)**: Preserved `"AI automation agencies"` while rejecting `"VP of AI governance at enterprises"` (fixed `ORG_NOUN_RE` guard + `\b` word boundary on `for`); replaced slogan titles and blocked cross-company quote stitching in `titleResolution.ts` + `finalistJudge.ts` prompt; added `software developer`/`product engineer` IC patterns and ambiguous `advisor`/`adviser` (`conf: 4`) in `titleTriage.ts`; added course communities (`The Real World`, `Hustler's University`, `skool.com`) to `NON_SERVICES_AGENCY_REGEX`; tightened `judgeStage.ts` `primaryAdmission` for contradicting fresh `unverified` attributions; added `locationResolution.ts` (Tier 1 `inferred_from_qualification` + Tier 2 `company_site`).
+- **LinkedIn URLs, Phase 4+5 Speed, Signal Rewrite & Telemetry (`linkedinEvidence.ts`, `linkedinLiveness.ts`, `extractStage.ts`, `verifyStage.ts`, `persistStage.ts`, `LeadTable.tsx`, `LeadDrawer.tsx`, `brightdata.ts`, `selectStage.ts`, `linkedinPostIntent.ts`, `planStage.ts`, `retrieveStage.ts`, `strategist.ts`, `adaptiveScheduler.ts`, `telemetry.ts`, `discoveryEngine.ts`, `configValidation.ts`, `.env.example`)**: Added `toCanonicalLinkedInProfileUrl` (`https://www.linkedin.com/in/<slug>`, blocking `/pulse/`; leaves `normalizeLinkedInUrl` untouched) + safe pre-persist `HEAD`/`GET` liveness probe (`LINKEDIN_LIVENESS_CHECK_ENABLED`, default ON; flags only explicit `404`/`410`/redirect-to-`/404`, treats `403`/`999`/`429`/timeout as `"unknown"`) + UI dead-link fallback/badge (`text-xs` per `uiContracts.test.ts`); treated Google 20s timeouts as Bing-fallback challenges + added `PHASE4_TIMEOUT_MS`/`PHASE5_TIMEOUT_MS` (`45s`) caps, `10s` per-call cap, and 2-challenge circuit breaker + threw `empty_body_transient` on empty batch bodies; rewrote reallocated signal queries to person queries in `planStage.ts` and added opt-in `excludeNonProfilePaths` (`-inurl:posts -inurl:jobs -inurl:company`); logged `execReplenishQuery`; added `"gemini-4-helium": { input: 0, output: 0 }` + prefix guard in `telemetry.ts`; wrapped `trackableBrightDataSearch(Batch)` in `try/catch` with `searchEmptyResults` and persisted `stats.accountGraphSync` unconditionally on `seed_classic`/Classic runs; added `configValidation.ts` warning for display-only credit caps and synced `.env.example` (`LEAD_PARK_WITHHELD=true`, `LEAD_ADAPTIVE_CENTROID_ENABLED=false`, `ACCOUNT_FIRST_ENGINE_MODE="seed_classic"`).
+- **Reversible Live DB Repair & Round-1 Seed Slots (`.apex-data/apex-crm.sqlite`, `planStage.ts`, `adaptiveScheduler.ts`, `discoveryEngine.ts`, `pipelineTypes.ts`)**: Created WAL-safe backup `.apex-data/backups/apex-crm-pre-step4-2026-12-28T08-08-37-152Z.sqlite` (`124.6 MB`) and `accounts_domain_quarantine_backup` (`1,208` rows: `300` Tier-A + `908` Tier-B); deleted `1,204` matching guessed `company_profiles`; preserved `intercom.com`, `growthvantagesolutions.com`, `humanintheloopservices.com`, `alexacom.com`, `procom.com`, `pahcom.com`, `integricom.com`, `societymarcom.com`; demoted `dom:therealworld.com` to `provisional`/`other`; updated `hq_country` on `253` accounts (`3,998 -> 4,218`, fixing `sayeefdigitaluk.com -> UK` and `asiapacificdistributorspty.com -> Australia`) and `size_band` (`0 -> 3`); zero rows deleted from `accounts` (`9,836`), `leads` (`6,007`, `5,548` linked), `account_facts` (`15,957`), or `match_scores` (`13,336`), `PRAGMA integrity_check: ok`. Then enabled guaranteed Round-1+ Account Graph seed slots (`seed_account_guard`, `Math.min(2, Math.floor(maxTasks / 4))`, pipe-suffix stripping in `isValidFlywheelCompany`).
+- **Verification**: Added `test/sessionD7253676AndLinkedInFixes.test.ts`; `npm run typecheck`, `npm run test:glyphs`, and full `npm test` (**1,534 pass / 0 fail** across 213 suites).
 
 ## 10. Recommended next actions
 

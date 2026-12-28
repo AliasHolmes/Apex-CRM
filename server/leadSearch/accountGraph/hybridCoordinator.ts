@@ -16,6 +16,7 @@ import {
   getAccountFacts,
   getLeadsDb,
   linkLeadAccountId,
+  queryAccountsForIcp,
   upsertAccount,
   upsertAccountFacts,
   upsertMatchScoresBatch,
@@ -27,8 +28,11 @@ import { isFlagEnabled } from "../featureFlags.js";
 import {
   extractRootDomain,
   inferCountryFromLocationOrLinkedIn,
+  isLikelyFakeSynthesizedDomain,
   KNOWN_TOOL_KEYS,
   normalizeBusinessModelLabel,
+  normalizeSizeBand,
+  resolveAccountHqCountry,
   resolveCanonicalAccountKey,
 } from "./accountKey.js";
 import { backfillAccountGraphFromLegacy } from "./backfill.js";
@@ -53,6 +57,56 @@ export type ClassicSyncSummary = {
   leadsLinked: number;
   matchScoresWritten: number;
 };
+
+export function getAccountFirstMode(): "seed_classic" | "standalone" {
+  const raw = String(process.env.ACCOUNT_FIRST_ENGINE_MODE || "").trim().toLowerCase();
+  return raw === "standalone" ? "standalone" : "seed_classic";
+}
+
+export type SeedAccountsResult = {
+  icpId: string;
+  accounts: Array<{
+    account: StoredAccount;
+    fitScore: number;
+    intentScore: number;
+  }>;
+};
+
+/**
+ * Unified Account-Seeded Pipeline Phase A (0ms, $0, zero LLM).
+ * Queries verified non-enterprise, non-junk accounts matching strict icp-v2 predicates
+ * so Classic's SignalStore & PlanStage prioritize them while keeping Classic's full
+ * Extractor + Verifier + Company Attribution + Finalist Judge + Telemetry quality bar.
+ */
+export async function getSeedAccountsForBrief(
+  brief: string,
+  limit = 20,
+): Promise<SeedAccountsResult> {
+  const spec = await compileIcpSpec(brief, { useLlm: false });
+  const candidates = queryAccountsForIcp({
+    allowedBusinessModels: spec.allowedBusinessModels,
+    excludedBusinessModels: spec.excludedBusinessModels,
+    countries: spec.geoCountries,
+    limit: Math.max(limit * 4, 40),
+  });
+  const passing: SeedAccountsResult["accounts"] = [];
+  for (const acc of candidates) {
+    if (acc.orgStatus !== "verified") continue;
+    const facts = getAccountFacts(acc.accountId);
+    const ev = evaluateAccountAgainstIcp(acc, facts, spec);
+    if (ev.status !== "pass") continue;
+    passing.push({
+      account: acc,
+      fitScore: ev.fitScore,
+      intentScore: ev.intentScore,
+    });
+  }
+  passing.sort((a, b) => b.fitScore + b.intentScore - (a.fitScore + a.intentScore));
+  return {
+    icpId: spec.icpId,
+    accounts: passing.slice(0, Math.max(1, limit)),
+  };
+}
 
 export function shouldRunAccountFirst(options: {
   initialCheckpoint?: unknown;
@@ -213,15 +267,31 @@ export async function syncClassicLeadsIntoAccountGraph(input: {
         attribution.companyName ||
         "",
     ).trim();
-    const rawWebsite = String(
-      attribution.companyDomain ||
-        lead.companyDomain ||
-        profile.contactDetails?.website ||
+    const explicitWebsite = String(
+      profile.contactDetails?.website ||
         lead.contactDetails?.website ||
         profile.companyWebsite ||
         "",
     ).trim();
-    const domain = extractRootDomain(rawWebsite);
+    const attrProv = attribution.domainProvenance;
+    const trustedAttrDomain =
+      attrProv && attrProv !== "guessed" ? String(attribution.companyDomain || "").trim() : "";
+    const rawWebsite =
+      explicitWebsite ||
+      trustedAttrDomain ||
+      (attrProv !== "guessed" ? String(lead.companyDomain || "").trim() : "");
+    const rawDomain = extractRootDomain(rawWebsite);
+    const domain =
+      rawDomain && !isLikelyFakeSynthesizedDomain(rawDomain, rawCompany)
+        ? rawDomain
+        : null;
+    const domainProvenance: "explicit" | "evidence_url" | "guessed" = explicitWebsite
+      ? "explicit"
+      : trustedAttrDomain
+        ? (attrProv === "evidence_url" ? "evidence_url" : "explicit")
+        : domain
+          ? "explicit"
+          : "guessed";
     const fullName = String(lead.fullName || profile.fullName || "").trim();
 
     let account: StoredAccount | null = domain
@@ -245,9 +315,28 @@ export async function syncClassicLeadsIntoAccountGraph(input: {
       profile.contactDetails?.linkedinUrl || lead.contactDetails?.linkedinUrl || lead.sourceUrl || "",
     ).trim();
     const inferredCountry = inferCountryFromLocationOrLinkedIn(location, liUrl);
+    const rawSize =
+      profile.companySizeEst ||
+      lead.companyAccount?.employeeCount ||
+      attribution.sizeBand ||
+      "";
+    const sizeBand =
+      normalizeSizeBand(rawSize) ||
+      normalizeSizeBand(`${attrOffering || ""} ${attrQuote}`);
+    const hqRes = resolveAccountHqCountry({
+      verifiedRootDomain: domain || account?.rootDomain || null,
+      displayName: rawCompany || account?.displayName || null,
+      attributionHqCountry: attrVerified ? attribution.hqCountry : null,
+      leadCountries: inferredCountry ? [inferredCountry] : [],
+    });
 
     const resolved = !account
-      ? resolveCanonicalAccountKey({ domain, companyName: rawCompany, fullName })
+      ? resolveCanonicalAccountKey({
+          domain,
+          companyName: rawCompany,
+          fullName,
+          domainProvenance,
+        })
       : null;
 
     if (account || resolved) {
@@ -263,6 +352,10 @@ export async function syncClassicLeadsIntoAccountGraph(input: {
         account?.orgStatus === "verified" && account.industry && !attrVerified
           ? account.industry
           : attrIndustry || account?.industry || null;
+      const safeHqCountry =
+        hqRes.rank >= 2 && hqRes.country
+          ? hqRes.country
+          : account?.hqCountry || hqRes.country || null;
       const stored = upsertAccount({
         accountId: account ? account.accountId : resolved!.accountId,
         rootDomain: domain || account?.rootDomain || resolved?.rootDomain || null,
@@ -270,13 +363,15 @@ export async function syncClassicLeadsIntoAccountGraph(input: {
         displayName: account?.displayName || resolved!.displayName,
         businessModel: safeBusinessModel,
         industry: safeIndustry,
-        hqCountry: account?.hqCountry || inferredCountry || null,
-        primaryOffering: attrOffering || account?.primaryOffering || null,
+        hqCountry: safeHqCountry,
+        sizeBand: sizeBand || account?.sizeBand || null,
         orgStatus: targetOrgStatus,
+        primaryOffering: attrOffering || account?.primaryOffering || null,
         sourceUrl:
+          (domain ? `https://${domain}` : null) ||
           attribution.sourceUrl ||
           account?.sourceUrl ||
-          (domain ? `https://${domain}` : null),
+          null,
         ttlDays: 90,
       });
       account = stored;
@@ -286,6 +381,32 @@ export async function syncClassicLeadsIntoAccountGraph(input: {
       }
 
       const facts: Parameters<typeof upsertAccountFacts>[0] = [];
+      if (sizeBand) {
+        facts.push({
+          accountId: stored.accountId,
+          factKey: "size_band",
+          factValue: sizeBand,
+          confidence: attribution.sizeBand || profile.companySizeEst ? 0.8 : 0.65,
+          evidenceQuote: attrQuote || String(rawSize).slice(0, 120),
+          quoteVerified: Boolean(attrVerified && attrQuote),
+          sourceUrl: stored.sourceUrl,
+          extractorVersion: "classic-sync-v2",
+          ttlDays: 90,
+        });
+      }
+      if (hqRes.country && hqRes.rank >= 2) {
+        facts.push({
+          accountId: stored.accountId,
+          factKey: "hq_country",
+          factValue: hqRes.country,
+          confidence: hqRes.rank >= 3 ? 0.95 : 0.85,
+          evidenceQuote: attrQuote || `${hqRes.source}:${hqRes.country}`,
+          quoteVerified: hqRes.rank >= 3 || attrVerified,
+          sourceUrl: stored.sourceUrl,
+          extractorVersion: `hq-${hqRes.source}-v1`,
+          ttlDays: 90,
+        });
+      }
       if (attrModel) {
         facts.push({
           accountId: stored.accountId,

@@ -161,40 +161,92 @@ export async function executeSelectStage(
       : dynamicIntentDefault,
   );
   const effectiveIntentConcurrency = Math.max(1, companyIntentConcurrency || 1);
+  const makePhaseController = (envName: string, defaultMs: number) => {
+    const controller = new AbortController();
+    const timeoutMs = boundedNumber(process.env[envName], defaultMs, 5_000, 180_000);
+    const parentSignal = state.abortController.signal;
+    const onParentAbort = () => controller.abort();
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      controller.abort();
+      logEvent(`[${envName}] Phase wall-clock cap reached (${timeoutMs}ms); proceeding with partial enrichment.`);
+    }, timeoutMs);
+    return {
+      signal: controller.signal,
+      cleanup: () => {
+        clearTimeout(timer);
+        parentSignal.removeEventListener("abort", onParentAbort);
+      },
+    };
+  };
+
   if (
     companyIntentEnabled &&
     shouldRunIntent
   ) {
     if (leadsNeedingIntent.length > 0 && effectiveIntentCap > 0) {
       logEvent(`Phase 4: Targeted company intent probing starting. Pool: ${leadsNeedingIntent.length} finalist leads.`);
+      const phase4 = makePhaseController("PHASE4_TIMEOUT_MS", 45_000);
+      let phase4GoogleChallenges = 0;
       const qualifiedMap = new Map<string, any>(
         leadsNeedingIntent.map((l, idx) => [l.id || `lead-${idx}`, l]),
       );
-      const companyIntentStats = await runIntentEnrichment({
-        qualifiedLeads: qualifiedMap,
-        contract,
-        companyIntentMaxPerSearch: effectiveIntentCap,
-        companyIntentConcurrency: effectiveIntentConcurrency,
-        ttlDays,
-        brightDataSearch: (q) =>
-          trackableBrightDataSearch(q, {}, "phase_4_company_website"),
-        tavilySearchFallback: hasTavilyKey()
-          ? async (q) =>
-              (
-                await ports.tavilySearch(q, {
-                  maxResults: 5,
-                  searchDepth: "basic",
-                  includeRawContent: false,
-                  signal: state.abortController.signal,
-                })
-              ).items
-          : undefined,
-        sessionAbortSignal: state.abortController.signal,
-        logEvent,
-        recordTrace,
-      });
-      if (stats) {
-        (stats as any).companyIntent = companyIntentStats;
+      try {
+        const companyIntentStats = await runIntentEnrichment({
+          qualifiedLeads: qualifiedMap,
+          contract,
+          companyIntentMaxPerSearch: effectiveIntentCap,
+          companyIntentConcurrency: effectiveIntentConcurrency,
+          ttlDays,
+          brightDataSearch: async (q) => {
+            if (phase4.signal.aborted) return [];
+            const useBing = phase4GoogleChallenges >= 2;
+            try {
+              return await trackableBrightDataSearch(
+                q,
+                {
+                  timeoutMs: 10_000,
+                  signal: phase4.signal,
+                  ...(useBing ? { engine: "bing" } : {}),
+                  onBingFallback: () => {
+                    phase4GoogleChallenges++;
+                  },
+                },
+                "phase_4_company_website",
+              );
+            } catch (err: any) {
+              if (/timed?\s*out|challenge|blocked/i.test(String(err?.message || ""))) {
+                phase4GoogleChallenges++;
+              }
+              throw err;
+            }
+          },
+          tavilySearchFallback: hasTavilyKey()
+            ? async (q) =>
+                phase4.signal.aborted
+                  ? []
+                  : (
+                      await ports.tavilySearch(q, {
+                        maxResults: 5,
+                        searchDepth: "basic",
+                        includeRawContent: false,
+                        signal: phase4.signal,
+                      })
+                    ).items
+            : undefined,
+          sessionAbortSignal: phase4.signal,
+          logEvent,
+          recordTrace,
+        });
+        if (stats) {
+          (stats as any).companyIntent = companyIntentStats;
+        }
+      } finally {
+        phase4.cleanup();
       }
     } else if (stats) {
       (stats as any).companyIntent = {
@@ -222,24 +274,59 @@ export async function executeSelectStage(
 
   if (linkedinPostIntentEnabled && shouldRunIntent && leadsNeedingPostIntent.length > 0) {
     logEvent(`Phase 5: Targeted LinkedIn post intent enrichment starting. Pool: ${leadsNeedingPostIntent.length} finalist candidates.`);
+    const phase5 = makePhaseController("PHASE5_TIMEOUT_MS", 45_000);
+    let phase5GoogleChallenges = 0;
     const qualifiedMap = new Map<string, any>(leadsNeedingPostIntent.map((l: any, idx: number) => [l.id || `lead-${idx}`, l]));
     const postIntentConcurrency = boundedNumber(process.env.LINKEDIN_POST_INTENT_CONCURRENCY, 4, 1, 8);
-    const postIntentStats = await runLinkedInPostIntentEnrichment({
-      qualifiedLeads: qualifiedMap,
-      contract,
-      brightDataSearch: (q, opts) => trackableBrightDataSearch(q, opts, 'phase_5_post_intent'),
-      tavilySearchFallback: hasTavilyKey() ? (q, opts) => ports.tavilySearch(q, opts) : undefined,
-      targetLimit,
-      maxLeads: Math.min(boundedNumber(process.env.LINKEDIN_POST_INTENT_MAX_LEADS, 20, 1, 200), leadsNeedingPostIntent.length),
-      concurrency: postIntentConcurrency, // concurrent SERP retrieval; Phase B LLM batching remains sequential
-      ttlDays,
-      sessionAbortSignal: state.abortController.signal,
-      sessionId: config.sessionId,
-      logEvent,
-      recordTrace
-    });
-    (stats as any).linkedinPostIntent = postIntentStats;
-    logEvent(`Phase 5 complete: ${postIntentStats.succeeded} enriched, ${postIntentStats.cacheHits} cache hits, ${postIntentStats.noResults} no-results, ${postIntentStats.llmSkipped} skipped, ${postIntentStats.failed} failed.`);
+    try {
+      const postIntentStats = await runLinkedInPostIntentEnrichment({
+        qualifiedLeads: qualifiedMap,
+        contract,
+        brightDataSearch: async (q, opts) => {
+          if (phase5.signal.aborted) return [];
+          const useBing = phase5GoogleChallenges >= 2;
+          try {
+            return await trackableBrightDataSearch(
+              q,
+              {
+                ...opts,
+                timeoutMs: opts?.timeoutMs ?? 10_000,
+                signal: opts?.signal ?? phase5.signal,
+                ...(useBing && !opts?.engine ? { engine: "bing" } : {}),
+                onBingFallback: (evt: any) => {
+                  phase5GoogleChallenges++;
+                  opts?.onBingFallback?.(evt);
+                },
+              },
+              "phase_5_post_intent",
+            );
+          } catch (err: any) {
+            if (/timed?\s*out|challenge|blocked/i.test(String(err?.message || ""))) {
+              phase5GoogleChallenges++;
+            }
+            throw err;
+          }
+        },
+        tavilySearchFallback: hasTavilyKey()
+          ? (q, opts) =>
+              phase5.signal.aborted
+                ? Promise.resolve({ items: [] })
+                : ports.tavilySearch(q, { ...opts, signal: opts?.signal ?? phase5.signal })
+          : undefined,
+        targetLimit,
+        maxLeads: Math.min(boundedNumber(process.env.LINKEDIN_POST_INTENT_MAX_LEADS, 20, 1, 200), leadsNeedingPostIntent.length),
+        concurrency: postIntentConcurrency, // concurrent SERP retrieval; Phase B LLM batching remains sequential
+        ttlDays,
+        sessionAbortSignal: phase5.signal,
+        sessionId: config.sessionId,
+        logEvent,
+        recordTrace,
+      });
+      (stats as any).linkedinPostIntent = postIntentStats;
+      logEvent(`Phase 5 complete: ${postIntentStats.succeeded} enriched, ${postIntentStats.cacheHits} cache hits, ${postIntentStats.noResults} no-results, ${postIntentStats.llmSkipped} skipped, ${postIntentStats.failed} failed.`);
+    } finally {
+      phase5.cleanup();
+    }
   }
 
   // 2. Clean self-name-as-company noise and collapse same-company truncated-surname

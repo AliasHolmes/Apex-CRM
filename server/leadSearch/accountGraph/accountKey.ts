@@ -164,20 +164,34 @@ export type ResolvedAccountIdentity = {
   hqCountry: string | null;
 };
 
+export type DomainProvenance =
+  | "explicit"
+  | "evidence_url"
+  | "verified_scrape"
+  | "guessed";
+
 export function resolveCanonicalAccountKey(input: {
   domain?: string | null;
   sourceUrl?: string | null;
   companyName?: string | null;
   country?: string | null;
   fullName?: string | null;
+  domainProvenance?: DomainProvenance;
 }): ResolvedAccountIdentity | null {
   const displayName = String(input.companyName || "").trim();
   const normPerson = normalizeDedupeValue(input.fullName || "");
   const normRawComp = normalizeDedupeValue(displayName);
   const isSelfName = Boolean(normPerson && normRawComp && normPerson === normRawComp);
 
+  // Preserve legacy callers passing explicit real domains while blocking guessed slugs.
+  const allowDomain = input.domainProvenance !== "guessed";
+  const rawDom = allowDomain
+    ? extractRootDomain(input.domain) || extractRootDomain(input.sourceUrl)
+    : null;
   const rootDomain =
-    extractRootDomain(input.domain) || extractRootDomain(input.sourceUrl);
+    rawDom && !isLikelyFakeSynthesizedDomain(rawDom, displayName)
+      ? rawDom
+      : null;
   const hqCountry = input.country
     ? String(input.country).trim().toUpperCase().slice(0, 32)
     : null;
@@ -314,4 +328,201 @@ export function inferCountryFromLocationOrLinkedIn(
     return normalizeGeoCountry(sub);
   }
   return null;
+}
+
+const GIANT_ENTERPRISE_DOMAINS: ReadonlySet<string> = new Set([
+  "ey.com",
+  "deloitte.com",
+  "pwc.com",
+  "kpmg.com",
+  "accenture.com",
+  "mckinsey.com",
+  "bcg.com",
+  "bain.com",
+  "ibm.com",
+  "tcs.com",
+  "infosys.com",
+  "cognizant.com",
+  "capgemini.com",
+  "wipro.com",
+  "google.com",
+  "microsoft.com",
+  "amazon.com",
+  "meta.com",
+  "apple.com",
+  "oracle.com",
+  "sap.com",
+  "salesforce.com",
+  "hubspot.com",
+]);
+
+const GIANT_ENTERPRISE_NAME_REGEX =
+  /^(?:ey|ernst\s*&\s*young|ey\s+consulting|deloitte|pwc|pricewaterhousecoopers|kpmg|accenture|mckinsey|bcg|boston\s+consulting\s+group|bain|ibm|tcs|tata\s+consultancy|infosys|cognizant|capgemini|wipro)$/i;
+
+/**
+ * Identifies giant global enterprises so size-capped SMB briefs (e.g. 5-25 employees)
+ * never pass Big-4/enterprise employers when size_band is missing.
+ */
+export function isGiantEnterpriseAccount(
+  displayName?: string | null,
+  rootDomain?: string | null,
+): boolean {
+  const dom = extractRootDomain(rootDomain);
+  if (dom && GIANT_ENTERPRISE_DOMAINS.has(dom)) return true;
+  const name = String(displayName || "").replace(/\s+/g, " ").trim();
+  if (name && GIANT_ENTERPRISE_NAME_REGEX.test(name)) return true;
+  return false;
+}
+
+/**
+ * Flags legacy headline-derived fake domains/names imported from pre-v32
+ * company_profiles (e.g. "publishedaimlresearcher.com", "helpingservicebusinessesturnaiinto.com").
+ */
+export function isSynthesizedJunkAccount(
+  displayName?: string | null,
+  rootDomain?: string | null,
+): boolean {
+  const name = String(displayName || "").trim();
+  if (name.includes("...") || /\bpublished\s+ai\/ml\s+researcher\b/i.test(name)) {
+    return true;
+  }
+  const dom = extractRootDomain(rootDomain);
+  if (dom) {
+    const stem = dom.split(".")[0].replace(/-/g, "");
+    if (
+      stem.length >= 20 &&
+      /(?:researcher|helping|building|automationfor|turnaiinto|developmentand|strategyand|agencyuk|consultingservices|marketingresults|customsoftware)/i.test(stem)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const REAL_TLD_DOUBLE_ALLOWLIST = new Set(["intercom.com"]);
+
+/**
+ * Flags slug-synthesized domains (e.g. "DraftClicks.com" -> "draftclickscom.com",
+ * "Hybrid Ai Solutions PTY LTD" -> "hybridaipty.com", or len>=25 compacted display names).
+ */
+export function isLikelyFakeSynthesizedDomain(
+  rootDomain?: string | null,
+  displayName?: string | null,
+): boolean {
+  const dom = extractRootDomain(rootDomain);
+  if (!dom || REAL_TLD_DOUBLE_ALLOWLIST.has(dom)) return false;
+  const name = String(displayName || "").trim();
+  const stem = dom.split(".")[0].toLowerCase().replace(/-/g, "");
+  if (/\.com$/i.test(dom) && /(?:com|ptyltd|pty|llc|inc)$/i.test(stem) && /(?:\.com|\bpty\b|\bpty\.?\s*ltd\b)/i.test(name)) {
+    return true;
+  }
+  if (/\.com$/i.test(dom) && stem.endsWith("com") && stem.length >= 8 && /\.com\b/i.test(name)) {
+    return true;
+  }
+  const compactName = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (dom.length >= 25 && dom.endsWith(".com") && compactName.length >= 16 && stem === compactName) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes freeform headcount strings or numeric estimates to icpSpec bands.
+ */
+export function normalizeSizeBand(raw?: unknown): "1-10" | "11-50" | "51-200" | "201+" | null {
+  const s = String(raw ?? "").trim();
+  if (!s || /^(?:unknown|n\/a|none|null|-)$/i.test(s)) return null;
+  if (/^(?:1-10|11-50|51-200|201\+)$/.test(s)) return s as "1-10" | "11-50" | "51-200" | "201+";
+  const range = s.match(/(\d{1,5})\s*(?:[-\u2013\u2014]|\bto\b)\s*(\d{1,5})/i);
+  if (range) {
+    const hi = Number(range[2]);
+    if (Number.isFinite(hi) && hi > 0) {
+      if (hi <= 10) return "1-10";
+      if (hi <= 50) return "11-50";
+      if (hi <= 200) return "51-200";
+      return "201+";
+    }
+  }
+  const single = s.match(/\b(\d{1,5})\s*\+?\s*(?:employees?|staff|people|team\s+members?)?\b/i);
+  if (single) {
+    const n = Number(single[1]);
+    if (Number.isFinite(n) && n >= 1 && n <= 100000) {
+      if (n <= 10) return "1-10";
+      if (n <= 50) return "11-50";
+      if (n <= 200) return "51-200";
+      return "201+";
+    }
+  }
+  return null;
+}
+
+export type HqCountryResolution = {
+  country: string | null;
+  source: "cctld" | "name_marker" | "attribution" | "lead_majority" | "none";
+  rank: number;
+};
+
+const CCTLD_COUNTRY_MAP: Array<[RegExp, string]> = [
+  [/\.co\.uk$|\.uk$/i, "UK"],
+  [/\.com\.au$|\.au$/i, "Australia"],
+  [/\.ca$/i, "Canada"],
+  [/\.de$/i, "Germany"],
+  [/\.ie$/i, "Ireland"],
+  [/\.co\.nz$|\.nz$/i, "New Zealand"],
+  [/\.sg$/i, "Singapore"],
+  [/\.in$/i, "India"],
+  [/\.fr$/i, "France"],
+  [/\.nl$/i, "Netherlands"],
+];
+
+/**
+ * Precedence-ordered HQ country resolver:
+ *   4: verified ccTLD
+ *   3: strong legal/name marker (Pty Ltd, explicit UK/Australia/Canada/GmbH)
+ *   2: quote-verified structured attribution / site-probe HQ
+ *   1: strict majority vote across linked leads (ties return null, never first-wins)
+ */
+export function resolveAccountHqCountry(input: {
+  verifiedRootDomain?: string | null;
+  displayName?: string | null;
+  attributionHqCountry?: string | null;
+  leadCountries?: Array<string | null | undefined>;
+}): HqCountryResolution {
+  const dom = extractRootDomain(input.verifiedRootDomain);
+  if (dom) {
+    for (const [re, label] of CCTLD_COUNTRY_MAP) {
+      if (re.test(dom)) return { country: label, source: "cctld", rank: 4 };
+    }
+  }
+  const name = String(input.displayName || "").trim();
+  if (name) {
+    if (/\bpty\.?\s*ltd\b|\baustralia\b/i.test(name)) {
+      return { country: "Australia", source: "name_marker", rank: 3 };
+    }
+    if (/\b(?:uk|united\s+kingdom)\b/i.test(name)) {
+      return { country: "UK", source: "name_marker", rank: 3 };
+    }
+    if (/\bgmbh\b|\bgermany\b/i.test(name)) {
+      return { country: "Germany", source: "name_marker", rank: 3 };
+    }
+    if (/\bcanada\b/i.test(name)) {
+      return { country: "Canada", source: "name_marker", rank: 3 };
+    }
+  }
+  const attr = normalizeGeoCountry(input.attributionHqCountry);
+  if (attr) return { country: attr, source: "attribution", rank: 2 };
+
+  const counts = new Map<string, number>();
+  for (const raw of input.leadCountries || []) {
+    const c = normalizeGeoCountry(raw);
+    if (!c) continue;
+    counts.set(c, (counts.get(c) || 0) + 1);
+  }
+  if (counts.size > 0) {
+    const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    if (sorted.length === 1 || sorted[0][1] > sorted[1][1]) {
+      return { country: sorted[0][0], source: "lead_majority", rank: 1 };
+    }
+  }
+  return { country: null, source: "none", rank: 0 };
 }

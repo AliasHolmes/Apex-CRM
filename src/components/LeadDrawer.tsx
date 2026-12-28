@@ -963,7 +963,7 @@ function LeadDrawerBody({
                         </div>
                       )}
                       {toSafeHttpUrl(linkedinUrl) ? (
-                        <div className="col-span-1 flex items-center gap-2 text-foreground/80 md:col-span-2">
+                        <div className="col-span-1 flex flex-wrap items-center gap-2 text-foreground/80 md:col-span-2">
                           <Link2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                           <a
                             href={toSafeHttpUrl(linkedinUrl)!}
@@ -975,6 +975,14 @@ function LeadDrawerBody({
                             {linkedinUrl}
                             <ExternalLink aria-hidden="true" className="h-3 w-3" />
                           </a>
+                          {profile.contactDetails?.linkedinUrlStatus === 'dead' && (
+                            <span
+                              className="rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs font-medium text-warning"
+                              title="LinkedIn returned HTTP 404/410 when this link was checked"
+                            >
+                              Link may be dead (404)
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <div className="col-span-1 flex items-center gap-2 text-muted-foreground md:col-span-2">

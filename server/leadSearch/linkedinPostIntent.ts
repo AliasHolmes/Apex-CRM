@@ -681,6 +681,8 @@ export async function runLinkedInPostIntentEnrichment(
             activeProvider = cachedSerp.provider === 'tavily' ? 'tavily' : 'brightdata';
           } else {
             results = await brightDataSearch(query, {
+              timeoutMs: 10_000,
+              signal: sessionAbortSignal,
               onBingFallback: ({ resultsCount }: { resultsCount: number }) => {
                 logEvent(`[Phase 5] Google SERP challenged for ${name}; Bing fallback rescued ${resultsCount} post result(s).`);
               }

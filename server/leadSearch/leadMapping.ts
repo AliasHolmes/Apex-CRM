@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { getLeadScore } from "./scoring.js";
 import { buildScopeKey } from "./adaptiveScheduler.js";
 import { resolveTitleFromQualification } from "./titleResolution.js";
+import { resolveLocationFromQualification } from "./locationResolution.js";
 
 /**
  * Records which brief produced each lead. Without this every lead was persisted with
@@ -52,6 +53,19 @@ export function mapCandidateToPersistedLead(
     if (titleRes?.title) {
       p.currentTitle = titleRes.title;
       p.titleSource = titleRes.source;
+    }
+  }
+
+  if (!String(p.location || '').trim()) {
+    const locRes = resolveLocationFromQualification({
+      lead: p,
+      qualification: p.qualification,
+    });
+    if (locRes?.location) {
+      p.location = locRes.location;
+      if (!p._locationProvenance) {
+        p._locationProvenance = locRes.provenance;
+      }
     }
   }
 

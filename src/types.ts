@@ -7,6 +7,7 @@ export interface ContactDetails {
   email?: string; // Manually entered, imported, or explicitly published in profile evidence.
   phone?: string;
   linkedinUrl?: string;
+  linkedinUrlStatus?: 'live' | 'dead' | 'unknown';
   twitter?: string;
   website?: string;
 }

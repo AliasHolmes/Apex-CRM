@@ -422,7 +422,7 @@ All API routes are mounted under `/api`:
 
 ---
 
-## Database & Schema (v30)
+## Database & Schema (v32)
 
 The default database is `.apex-data/apex-crm.sqlite`. SQLite runs in WAL mode with foreign keys enabled and busy timeouts configured.
 
@@ -469,7 +469,7 @@ Apex CRM maintains an extensive test suite across 222 files in `test/` (217 top-
 # Typecheck (0 errors)
 npm run typecheck
 
-# Full test suite (217 top-level .test.ts files plus test/queryIntelligence.eval.ts; last verified 2026-12-27: 1,520 pass / 0 fail across 213 suites)
+# Full test suite (218 top-level .test.ts files plus test/queryIntelligence.eval.ts; last verified 2026-12-28: 1,534 pass / 0 fail across 213 suites)
 npm test
 
 # Query Intelligence Eval Harness only (13 tests across 30+ gold briefs; also covered by npm test)
@@ -552,8 +552,8 @@ server/
     collectionCapacity.ts    Candidate batch sizing and target-scaled ceilings
     scoring.ts               Composite scoring, freshness decay, MMR diversity & brief-gated authority weighting
     telemetry.ts             Cost, token, and execution logging
-  db.ts                      SQLite v30 schema (incl. candidate_verdicts, company_profiles, lead_outcomes, llm_completion_cache, leads_fts, migrations 28-30)
-test/                        Automated unit, integration, replay, and eval test suites (217 files: 212 .test.ts + 1 .eval.ts + helpers/fixtures)
+  db.ts                      SQLite v32 schema (incl. accounts, account_facts, icp_specs, match_scores, candidate_verdicts, company_profiles, lead_outcomes, llm_completion_cache, leads_fts, migrations 28-32)
+test/                        Automated unit, integration, replay, and eval test suites (223 files: 218 .test.ts + 1 .eval.ts + helpers/fixtures)
 scripts/                     Dev orchestrator (`scripts/dev.ts`)
 .env.example                 Configuration variables and default settings
 ```

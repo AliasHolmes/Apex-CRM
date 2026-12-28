@@ -83,15 +83,21 @@ export function validateEngineConfig(): string[] {
     );
   }
 
-  if (
+  const creditReservationOn =
     String(process.env.PROVIDER_CREDIT_RESERVATION || "")
       .trim()
-      .toLowerCase() === "true" &&
-    !process.env.TAVILY_MONTHLY_CREDIT_BUDGET &&
-    !process.env.BRIGHTDATA_MONTHLY_REQUEST_BUDGET
-  ) {
+      .toLowerCase() === "true";
+  const hasMonthlyCaps = Boolean(
+    process.env.TAVILY_MONTHLY_CREDIT_BUDGET ||
+      process.env.BRIGHTDATA_MONTHLY_REQUEST_BUDGET,
+  );
+  if (creditReservationOn && !hasMonthlyCaps) {
     warnings.push(
       "PROVIDER_CREDIT_RESERVATION=true but no TAVILY_MONTHLY_CREDIT_BUDGET/BRIGHTDATA_MONTHLY_REQUEST_BUDGET configured; monthly caps are inactive.",
+    );
+  } else if (!creditReservationOn && hasMonthlyCaps) {
+    warnings.push(
+      "TAVILY_MONTHLY_CREDIT_BUDGET/BRIGHTDATA_MONTHLY_REQUEST_BUDGET are set, but PROVIDER_CREDIT_RESERVATION is disabled (default); monthly caps are display-only and will not block requests.",
     );
   }
 

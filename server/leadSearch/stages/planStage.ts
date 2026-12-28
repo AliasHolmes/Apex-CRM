@@ -664,9 +664,44 @@ export async function executePlanStage(
     query: dedupeRepeatedQueryPhrases(item.query),
   }));
 
-  // Reverse flywheel (ADR-0012): allow flywheel items to be injected whenever discoveredCompanies
-  // (or signalCompanies) exist and flywheel slots are available, removing the strict
-  // crmSaturationDominates gate.
+  // Step 5: Guarantee Round-1+ Account Graph seed slots (distinct from noisy scraped discoveredCompanies).
+  const rawSeededCompanies: string[] = Array.isArray(input.seededCompanyNames)
+    ? input.seededCompanyNames
+    : Array.isArray((state as any).seededCompanyNames)
+      ? (state as any).seededCompanyNames
+      : [];
+  const lowerGeneratedForSeeds = (generatedQueries || []).map((q) => q.toLowerCase());
+  const unusedSeededCompanies = rawSeededCompanies.filter((name) => {
+    const stripped = String(name || "").split("|")[0].trim();
+    if (!isValidFlywheelCompany(stripped)) return false;
+    return !lowerGeneratedForSeeds.some((q) => q.includes(`"${stripped.toLowerCase()}"`));
+  });
+  const seedSlots = unusedSeededCompanies.length > 0 ? Math.min(2, Math.floor(maxTasks / 4)) : 0;
+  const seedQueryKeys = new Set<string>();
+  if (seedSlots > 0) {
+    const seedItems = buildAccountFlywheelItems(unusedSeededCompanies, searchSpec, maxTasks, {
+      maxItems: seedSlots,
+      priority: 1,
+      category: "account_graph_seed",
+      seedAccountGuard: true,
+    });
+    if (seedItems.length > 0) {
+      const trimTarget = Math.max(1, maxTasks - seedItems.length);
+      if (planItems.length > trimTarget) {
+        planItems = planItems.slice(0, trimTarget);
+      }
+      for (const sItem of seedItems) {
+        seedQueryKeys.add(sItem.query.toLowerCase().replace(/^site:linkedin\.com\/in\/\s*/i, "").trim());
+        seedQueryKeys.add(sItem.query.toLowerCase().trim());
+      }
+      planItems = [...seedItems, ...planItems];
+      logEvent(
+        `Round ${round}: reserved ${seedItems.length} Account Graph seed slot(s) (${seedItems.map((i) => i.query).join(" | ")}).`,
+      );
+    }
+  }
+
+  // Reverse flywheel (ADR-0012): noisy scraped discoveredCompanies remain gated by crmSaturationDominates || round >= 2.
   const hasFlywheelCompanies =
     (discoveredCompanies && discoveredCompanies.length > 0) ||
     (signalCompanies && signalCompanies.length > 0);
@@ -715,6 +750,21 @@ export async function executePlanStage(
           if (item.intent === "find_buying_signal" || !item.intent) {
             item.intent = "find_decision_makers";
           }
+          // Rewrite signal wording into a person-lane query so we don't burn SERP calls on /jobs/ or /posts/.
+          const cleanedSignal = String(item.query || "")
+            .replace(/\b(?:jobs?|careers?|openings?|hiring)\b/gi, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          const roleTerm =
+            Array.isArray(searchSpec?.person?.includeTitles) && searchSpec.person.includeTitles[0]
+              ? String(searchSpec.person.includeTitles[0]).trim()
+              : "founder";
+          if (cleanedSignal) {
+            const hasRole = new RegExp(`\\b${roleTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(cleanedSignal);
+            item.query = hasRole ? cleanedSignal : `${roleTerm} ${cleanedSignal}`.trim();
+          } else {
+            item.query = roleTerm;
+          }
           reallocatedCount++;
         }
       }
@@ -726,11 +776,17 @@ export async function executePlanStage(
     }
   }
 
-  const rawTasks = buildRetrievalTasks(planItems, searchSpec).map(t => ({
-    ...t,
-    domainCluster: t.domainCluster || domainCluster,
-    centroid: centroidEnabled ? quantizeBriefToCentroid(config.contract || briefText) : undefined,
-  }));
+  const rawTasks = buildRetrievalTasks(planItems, searchSpec).map(t => {
+    const qNorm = String(t.query || "").toLowerCase().trim();
+    const qStripped = qNorm.replace(/^site:linkedin\.com\/in\/\s*/i, "").trim();
+    const isSeed = seedQueryKeys.size > 0 && (seedQueryKeys.has(qNorm) || seedQueryKeys.has(qStripped));
+    return {
+      ...t,
+      domainCluster: t.domainCluster || domainCluster,
+      centroid: centroidEnabled ? quantizeBriefToCentroid(config.contract || briefText) : undefined,
+      ...(isSeed ? { category: "account_graph_seed", seedAccountGuard: true, priority: 1 } : {}),
+    };
+  });
 
   if (isPersonBrief) {
     let signalTaskCount = 0;
@@ -1114,7 +1170,7 @@ export function dedupeRepeatedQueryPhrases(query: string): string {
 }
 
 export function isValidFlywheelCompany(company: string): boolean {
-  const clean = String(company || "").trim();
+  const clean = String(company || "").split("|")[0].trim();
   if (clean.length < 3 || clean.length > 50) return false;
   if (!/[a-zA-Z]/.test(clean)) return false;
   if (NON_COMPANY_FLYWHEEL_REGEX.test(clean)) return false;
@@ -1130,17 +1186,27 @@ export function buildAccountFlywheelItems(
   companies: string[],
   searchSpec: SearchSpec & { requiresPerson?: boolean },
   maxTasks: number,
+  options?: {
+    maxItems?: number;
+    priority?: number;
+    category?: string;
+    seedAccountGuard?: boolean;
+  },
 ): SearchQueryPlanItem[] {
   const titles =
     Array.isArray(searchSpec?.person?.includeTitles) && searchSpec.person.includeTitles.length > 0
       ? searchSpec.person.includeTitles.slice(0, 3)
       : ["founder", "CEO", "owner"];
-  const companyBudget = Math.max(1, Math.min(3, Math.floor(maxTasks / 4) || 1));
+  const defaultBudget = Math.max(1, Math.min(3, Math.floor(maxTasks / 4) || 1));
+  const companyBudget =
+    options?.maxItems && options.maxItems > 0
+      ? Math.min(options.maxItems, defaultBudget)
+      : defaultBudget;
   const items: SearchQueryPlanItem[] = [];
   const isPersonRequired = searchSpec?.requiresPerson !== false;
   for (const company of companies) {
     if (items.length >= companyBudget) break;
-    const cleanCompany = String(company || "").trim();
+    const cleanCompany = String(company || "").split("|")[0].trim();
     if (!isValidFlywheelCompany(cleanCompany)) continue;
     const roleClause = titles.map((title) => `"${title}"`).join(" OR ");
     items.push({
@@ -1150,8 +1216,10 @@ export function buildAccountFlywheelItems(
       family: "company_type",
       intent: "find_decision_makers",
       lane: isPersonRequired ? "person" : "account",
-      priority: 60,
-    });
+      priority: options?.priority ?? 60,
+      ...(options?.category ? { category: options.category } : {}),
+      ...(options?.seedAccountGuard ? { seedAccountGuard: true } : {}),
+    } as SearchQueryPlanItem);
   }
   return items;
 }

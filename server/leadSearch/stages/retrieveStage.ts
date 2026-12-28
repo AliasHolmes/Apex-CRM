@@ -694,7 +694,9 @@ export async function executeRetrieveStage(
             }
 
             const chunkQueries = chunk.map(
-              ({ plan }) => toLinkedInSearchQuery(plan.item) || plan.executableQuery,
+              ({ plan }) =>
+                toLinkedInSearchQuery({ ...plan.item, excludeNonProfilePaths: plan.item.lane === "person" || !plan.item.lane }) ||
+                plan.executableQuery,
             );
 
             try {
@@ -802,7 +804,9 @@ export async function executeRetrieveStage(
 
               const fallbackChunkResults = await Promise.all(
                 chunk.map(async ({ plan, index }) => {
-                  const singleQuery = toLinkedInSearchQuery(plan.item) || plan.executableQuery;
+                  const singleQuery =
+                    toLinkedInSearchQuery({ ...plan.item, excludeNonProfilePaths: plan.item.lane === "person" || !plan.item.lane }) ||
+                    plan.executableQuery;
                   const singleStarted = Date.now();
                   try {
                     if (
@@ -1039,7 +1043,10 @@ export async function executeRetrieveStage(
 
                   physicalAttempts++;
                   queryRuns[index].providerUnits += 1;
-                  const linkedInQuery = toLinkedInSearchQuery(plan.item);
+                  const linkedInQuery = toLinkedInSearchQuery({
+                    ...plan.item,
+                    excludeNonProfilePaths: plan.item.lane === "person" || !plan.item.lane,
+                  });
                   const shouldFetchPage2 = duplicateCollisionRate > DUPLICATE_PAGE2_RATE;
                   const bdSearchOptions: BrightDataSearchOptions = {
                     ...(shouldFetchPage2 ? { start: 10 } : {}),

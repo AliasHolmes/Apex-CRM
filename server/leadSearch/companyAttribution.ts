@@ -36,11 +36,16 @@ export type CompanyAttributionVerdict =
   | "unverified"
   | "disqualifying_contradiction";
 
+export type CompanyDomainProvenance = "explicit" | "evidence_url" | "guessed";
+
 export type CompanyAttributionResult = {
   companyDomain: string;
+  domainProvenance?: CompanyDomainProvenance;
   companyName: string;
   businessModel: CompanyBusinessModel;
   industry?: string;
+  hqCountry?: string;
+  sizeBand?: string;
   primaryOffering: string;
   queryAlignment: "matches_brief" | "adjacent" | "contradicts";
   verbatimEvidenceQuote: string;
@@ -50,7 +55,7 @@ export type CompanyAttributionResult = {
   fromStoredProfile?: boolean;
 };
 
-export const COMPANY_ATTRIBUTION_PROMPT_VERSION = "v1.0.0";
+export const COMPANY_ATTRIBUTION_PROMPT_VERSION = "v1.1.0";
 
 export const bulkCompanyAttributionSchema = {
   type: Type.OBJECT,
@@ -72,6 +77,14 @@ export const bulkCompanyAttributionSchema = {
           industry: {
             type: Type.STRING,
             description: "The company's industry in 2-5 words (e.g. freight forwarding, hospital, dental clinic, AI automation agency)",
+          },
+          hqCountry: {
+            type: Type.STRING,
+            description: "Company HQ country only if explicitly stated in source text (e.g. USA, UK, Australia, Canada, Germany), else empty string",
+          },
+          sizeBand: {
+            type: Type.STRING,
+            description: "Employee headcount band only if stated in source text: 1-10, 11-50, 51-200, 201+, or unknown",
           },
           primaryOffering: {
             type: Type.STRING,
@@ -120,7 +133,7 @@ RULES:
    - "financial_services": banks, insurers, lenders, investment and payment firms.
    - "public_education_nonprofit": government bodies, schools, universities, charities.
    - "other": anything else.
-   Also give the company's industry in 2-5 words.
+   Also give the company's industry in 2-5 words, hqCountry ONLY if explicitly stated (else ""), and sizeBand (1-10, 11-50, 51-200, 201+, or unknown) ONLY if stated.
 
 2. ALIGNMENT with the brief's company type and industry requirements:
    - "verified_fit": the evidence shows the company is the kind of organization the brief asks for (the same industry or an obvious sub-category of it).
@@ -135,29 +148,33 @@ RULES:
 export function extractCompanySourceText(candidate: FinalistCandidate): {
   companyName: string;
   domain: string;
+  domainProvenance: CompanyDomainProvenance;
   sourceText: string;
 } {
   const lead = candidate.lead || {};
   const companyName = String(
     lead.currentCompany || lead.company || lead.profile?.currentCompany || "",
   ).trim();
-  const rawUrl = String(
+  const explicitWebUrl = String(
     lead.contactDetails?.website ||
       lead.profile?.contactDetails?.website ||
       lead.companyAccount?.website ||
       lead.website ||
-      lead.companyDomain ||
       "",
   ).trim();
+  const rawUrl = explicitWebUrl || String(lead.companyDomain || "").trim();
   const normalizedUrl = normalizeDomainUrl(rawUrl);
   let domain = "";
+  let domainProvenance: CompanyDomainProvenance = "guessed";
   if (normalizedUrl) {
     try {
       domain = new URL(normalizedUrl).hostname.replace(/^www\./, "").toLowerCase();
+      if (domain) domainProvenance = explicitWebUrl ? "explicit" : "evidence_url";
     } catch {}
   }
   if (!domain && lead.companyDomain) {
     domain = String(lead.companyDomain).trim().toLowerCase().replace(/^www\./, "");
+    if (domain) domainProvenance = "explicit";
   }
 
   // 1. Check enrichment cache if domain is known
@@ -207,7 +224,8 @@ export function extractCompanySourceText(candidate: FinalistCandidate): {
 
   return {
     companyName,
-    domain: domain || sanitizeDomainGuess(companyName),
+    domain: domain || "",
+    domainProvenance: domain ? domainProvenance : "guessed",
     sourceText: sourceText.trim(),
   };
 }
@@ -356,6 +374,7 @@ export async function runGatedCompanyAttribution(
     companyKey: string;
     companyName: string;
     domain: string;
+    domainProvenance: CompanyDomainProvenance;
     sourceText: string;
   };
 
@@ -363,14 +382,18 @@ export async function runGatedCompanyAttribution(
   for (const cand of candidates) {
     if (cand.lead._autoFailed) continue;
     if (cand.lead.companyAttribution) continue;
-    const { companyName, domain, sourceText } = extractCompanySourceText(cand);
+    const { companyName, domain, domainProvenance, sourceText } = extractCompanySourceText(cand);
     if (!companyName || sourceText.length < 30) continue;
-    const companyKey = domain || companyName.toLowerCase();
+    const companyKey =
+      domainProvenance === "guessed"
+        ? `guess:${companyName.toLowerCase().replace(/\s+/g, " ").trim()}`
+        : domain || companyName.toLowerCase();
     targets.push({
       candidate: cand,
       companyKey,
       companyName,
       domain,
+      domainProvenance,
       sourceText,
     });
   }
@@ -560,11 +583,19 @@ export async function runGatedCompanyAttribution(
           verdict = "unverified";
         }
 
+        const rawSizeBand = String(attr.sizeBand || "").trim();
+        const safeSizeBand = /^(?:1-10|11-50|51-200|201\+)$/.test(rawSizeBand)
+          ? rawSizeBand
+          : undefined;
+        const safeHqCountry = String(attr.hqCountry || "").trim() || undefined;
         const attributionResult: CompanyAttributionResult = {
-          companyDomain: first.domain,
+          companyDomain: first.domainProvenance === "guessed" ? "" : first.domain,
+          domainProvenance: first.domainProvenance,
           companyName: first.companyName,
           businessModel: (attr.businessModel || "other") as CompanyBusinessModel,
           industry: String(attr.industry || "").trim(),
+          ...(safeHqCountry ? { hqCountry: safeHqCountry } : {}),
+          ...(safeSizeBand ? { sizeBand: safeSizeBand } : {}),
           primaryOffering: String(attr.primaryOffering || "").trim(),
           queryAlignment: attr.queryAlignment || "adjacent",
           verbatimEvidenceQuote: quoteValid ? citedQuote : "",

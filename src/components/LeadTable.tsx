@@ -215,7 +215,8 @@ const LeadTableRow = React.memo(
     // Same score the sort and the other views use (includes compositeScore).
     const matchScore = getMatchScore(lead);
     const rawLinkedInProfileUrl = lead.profile.contactDetails?.linkedinUrl;
-    const safeLinkedInProfileUrl = toSafeHttpUrl(rawLinkedInProfileUrl);
+    const isDeadLinkedInUrl = lead.profile.contactDetails?.linkedinUrlStatus === 'dead';
+    const safeLinkedInProfileUrl = isDeadLinkedInUrl ? '' : toSafeHttpUrl(rawLinkedInProfileUrl);
     const linkedInSearchUrl = `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(
       [lead.profile.fullName, lead.profile.currentCompany].filter(Boolean).join(' '),
     )}`;

@@ -56,7 +56,13 @@ export function resolveTitleFromQualification(
 
   const currentTitle = String(lead.currentTitle || lead.title || '').trim();
   const fullName = String(lead.fullName || '').trim().toLowerCase();
-  const isTitleEmptyOrName = !currentTitle || currentTitle.toLowerCase() === fullName;
+  const isSloganTitle =
+    /^(?:we\s+help|i\s+help|helping\s+|building\s+|scaling\s+|turning\s+|empowering\s+|transforming\s+)/i.test(currentTitle) &&
+    !/\b(?:founder|co-?founder|ceo|cto|coo|cmo|cfo|cro|owner|partner|director|president|vp)\b/i.test(currentTitle);
+  const isTitleEmptyOrName =
+    !currentTitle ||
+    currentTitle.toLowerCase() === fullName ||
+    isSloganTitle;
   if (!isTitleEmptyOrName) return null;
 
   const roleReq = (qualification.requirements || []).find((r: any) =>
@@ -69,6 +75,27 @@ export function resolveTitleFromQualification(
 
   const quote = String(roleReq.evidenceQuote || '').trim();
   if (!quote || NEGATION_PATTERN.test(quote)) return null;
+
+  // Cross-company binding guard: if the quote explicitly ties the role to a
+  // different company ("Founder at OtherCorp" / "CEO @ OtherCorp"), refuse to
+  // stitch that role onto the lead's attributed currentCompany.
+  const currentCompany = String(lead.currentCompany || lead.company || '').trim();
+  if (currentCompany && currentCompany.length >= 3) {
+    const companyTokens = currentCompany
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !/^(?:the|inc|llc|ltd|pty|corp|group|company|agency|studio|ai)$/.test(t));
+    const atMatch = quote.match(/\b(?:at|@)\s+([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*){0,2})/);
+    if (atMatch?.[1] && companyTokens.length > 0) {
+      const quotedCompany = atMatch[1].toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
+      const hasOverlap = companyTokens.some((tok) => quotedCompany.includes(tok));
+      const fullCurrentMatch = quotedCompany.includes(currentCompany.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim());
+      if (!hasOverlap && !fullCurrentMatch) {
+        return null;
+      }
+    }
+  }
 
   // Attribution check: verify quote is about candidate, not a colleague or third party
   const leadFirst = fullName.split(/\s+/)[0] || '';

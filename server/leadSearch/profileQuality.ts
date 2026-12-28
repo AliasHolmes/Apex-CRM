@@ -154,7 +154,7 @@ export function isCompanyPageProfile(input: {
  * vertical (a brief asking for "real estate agencies" must still match).
  */
 export const NON_SERVICES_AGENCY_REGEX =
-  /\b(real estate|realty|realtors?|property management|brokers?|brokerages?|insurance|allstate|state farm|farmers insurance|geico|progressive|liberty mutual|aaa\b|aaa club|mortgage|title company|cannabis|dispensar(?:y|ies)|marijuana|weed|travel agency|travel agent|talent agency|modeling agency|casting agency|bail bonds?|auto (?:insurance|dealership|sales|club)|motor club|car dealership|used cars)\b/i;
+  /\b(real estate|realty|realtors?|property management|brokers?|brokerages?|insurance|allstate|state farm|farmers insurance|geico|progressive|liberty mutual|aaa\b|aaa club|mortgage|title company|cannabis|dispensar(?:y|ies)|marijuana|weed|travel agency|travel agent|talent agency|modeling agency|casting agency|bail bonds?|auto (?:insurance|dealership|sales|club)|motor club|car dealership|used cars|the real world|hustler'?s university|skool\.com|course community|bootcamp student)\b/i;
 
 export const WRONG_VERTICALS_BY_CLUSTER: Record<string, RegExp> = {
   b2b_agency: NON_SERVICES_AGENCY_REGEX,

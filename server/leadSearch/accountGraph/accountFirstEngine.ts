@@ -70,6 +70,16 @@ export type AccountFirstOptions = {
   persistLeads?: boolean;
   signal?: AbortSignal;
   logEvent?: (msg: string) => void;
+  recordTrace?: (event: {
+    phase: string;
+    operation: string;
+    status: "started" | "success" | "error" | "info";
+    provider: string;
+    query?: string;
+    latencyMs?: number;
+    counts?: Record<string, number>;
+    metadata?: Record<string, unknown>;
+  }) => void;
   ports?: AccountFirstPorts;
 };
 
@@ -114,25 +124,102 @@ async function defaultSearchWeb(
   return [];
 }
 
+const PERSONAL_LINKEDIN_PROFILE_RE =
+  /^https?:\/\/(?:[a-z]{2,3}\.)?linkedin\.com\/in\/[^/?#]+/i;
+
+function isPersonalLinkedInProfileUrl(rawUrl: string): boolean {
+  const url = String(rawUrl || "").trim();
+  if (!PERSONAL_LINKEDIN_PROFILE_RE.test(url)) return false;
+  if (/\/(?:posts|company|jobs|pulse|school|events|showcase)\//i.test(url)) return false;
+  return true;
+}
+
+function isCleanPersonName(name: string): boolean {
+  const clean = String(name || "").trim();
+  if (clean.length < 2 || clean.length > 64) return false;
+  if (/https?:\/\/|linkedin\.com|www\./i.test(clean)) return false;
+  if (clean.includes("#") || clean.includes("@") || clean.includes("|")) return false;
+  if (clean.split(/\s+/).length > 6) return false;
+  if (/[\u{1F300}-\u{1FAFF}]/u.test(clean)) return false;
+  return /[a-zA-Z]/.test(clean);
+}
+
 function parseLinkedInSnippet(title: string, content: string): {
   fullName: string;
   headline: string;
   companyName: string;
+  location: string;
 } {
-  const cleanTitle = String(title || "").replace(/\s*\|\s*LinkedIn.*$/i, "").trim();
-  const parts = cleanTitle.split(/\s+-\s+|\s+\|\s+/);
-  const fullName = (parts[0] || "").trim();
-  const headline = (parts[1] || "").trim();
-  const companyName = (parts[2] || "").trim();
-  const safeCompany =
-    companyName ||
-    headline.match(/\b(?:at|@)\s+([^|,.;-]{2,50})/i)?.[1]?.trim() ||
-    "";
+  const rawTitle = String(title || "").replace(/\s*\|\s*LinkedIn.*$/i, "").trim();
+  const rawContent = String(content || "");
+  const combined = `${rawTitle}\n${rawContent}`;
+
+  // Handle Tavily raw markdown dumps where title is the URL and content starts with "# Full Name"
+  const mdName = combined.match(/(?:^|\n)#\s+([^\n#|]{2,64})/)?.[1]?.trim() || "";
+  const mdHeadline = combined.match(/(?:^|\n)Headline:\s*([^\n]+)/i)?.[1]?.trim() || "";
+  const mdCurrentRole = combined.match(/(?:^|\n)Current role:\s*([^\n]+)/i)?.[1]?.trim() || "";
+  const mdLocation = combined.match(/(?:^|\n)Location:\s*([^\n]+)/i)?.[1]?.trim() || "";
+
+  let fullName = "";
+  let headline = "";
+  let companyName = "";
+
+  if (!/https?:\/\/|linkedin\.com/i.test(rawTitle) && rawTitle.length > 0) {
+    const parts = rawTitle.split(/\s+-\s+|\s+\|\s+/);
+    fullName = (parts[0] || "").trim();
+    headline = (parts[1] || "").trim();
+    companyName = (parts[2] || "").trim();
+  }
+  if (!isCleanPersonName(fullName) && isCleanPersonName(mdName)) {
+    fullName = mdName;
+  }
+  if (!headline && mdHeadline) headline = mdHeadline;
+  if (!headline && mdCurrentRole) headline = mdCurrentRole;
+  if (mdCurrentRole && headline && !headline.toLowerCase().includes(mdCurrentRole.toLowerCase())) {
+    headline = `${mdCurrentRole} | ${headline}`;
+  }
+  if (!companyName) {
+    companyName =
+      headline.match(/\b(?:at|@)\s+([^|,.;\n]{2,50})/i)?.[1]?.trim() ||
+      rawContent.match(/Experience[\s\S]{0,120}\b(?:at|@)\s+([^|,.;\n]{2,50})/i)?.[1]?.trim() ||
+      "";
+  }
+
   return {
-    fullName,
-    headline: headline || String(content || "").slice(0, 140),
-    companyName: safeCompany,
+    fullName: isCleanPersonName(fullName) ? fullName : "",
+    headline: (headline || rawContent.replace(/\s+/g, " ").slice(0, 140)).trim(),
+    companyName: companyName.trim(),
+    location: mdLocation,
   };
+}
+
+const EMPLOYER_STOP_WORDS = new Set([
+  "inc", "llc", "ltd", "pty", "plc", "corp", "co", "company", "group",
+  "agency", "services", "solutions", "consulting", "consultancy", "studio",
+  "digital", "marketing", "global", "international", "the", "and", "ai", "uk", "us", "usa",
+]);
+
+function candidateMatchesTargetAccount(
+  parsed: { headline: string; companyName: string },
+  _rawContent: string,
+  acc: StoredAccount,
+): boolean {
+  // Match strictly against extracted current company + headline -- never accept
+  // incidental body mentions ("Mentioned Acme once" / "Third Moment" inside a bio).
+  const hay = `${parsed.companyName} ${parsed.headline}`.toLowerCase();
+  const compactHay = hay.replace(/[^a-z0-9]/g, "");
+  const nameTokens = String(acc.displayName || "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !EMPLOYER_STOP_WORDS.has(t));
+  if (nameTokens.length > 0 && nameTokens.every((t) => hay.includes(t))) return true;
+  if (acc.rootDomain) {
+    const stem = acc.rootDomain.split(".")[0].toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (stem.length >= 4 && compactHay.includes(stem)) return true;
+  }
+  const fullDisplayCompact = String(acc.displayName || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (fullDisplayCompact.length >= 5 && compactHay.includes(fullDisplayCompact)) return true;
+  return false;
 }
 
 export async function executeAccountFirstDiscovery(
@@ -274,15 +361,28 @@ export async function executeAccountFirstDiscovery(
     const acc = entry.account;
     const q = `site:linkedin.com/in/ "${acc.displayName}" ${roleClause}`;
     externalSearchCalls++;
+    const tSearch = Date.now();
     const hits = await searchWeb(q, {
       maxResults: 5,
       includeDomains: ["linkedin.com"],
       signal: options.signal,
     });
+    options.recordTrace?.({
+      phase: "search",
+      operation: "account_first_people_search",
+      status: "success",
+      provider: hasTavilyKey() ? "tavily" : "brightdata",
+      query: q,
+      latencyMs: Date.now() - tSearch,
+      counts: { results: hits.length },
+      metadata: { accountId: acc.accountId },
+    });
     const accountEval = evaluateAccountAgainstIcp(acc, entry.facts, spec);
 
     for (const hit of hits) {
       if (collected.length >= options.targetLimit) break;
+      // Strict /in/ profile URL guard: never admit /posts/, /company/, /jobs/, or /pulse/ pages.
+      if (!isPersonalLinkedInProfileUrl(hit.url)) continue;
       const liKey = canonicalLinkedInIdentity(hit.url);
       if (!liKey || seenLi.has(liKey) || existingKeys.has(liKey)) continue;
       seenLi.add(liKey);
@@ -290,21 +390,24 @@ export async function executeAccountFirstDiscovery(
       const parsed = parseLinkedInSnippet(hit.title, hit.content);
       if (!parsed.fullName) continue;
       if (excludedNames.has(parsed.fullName.toLowerCase().replace(/\s+/g, " ").trim())) continue;
+      // Require candidate's current employer/headline context to actually match target account.
+      if (!candidateMatchesTargetAccount(parsed, hit.content, acc)) continue;
       const quickSeniority = classifyTitleToSeniority(parsed.headline);
       let personCard: PersonFactCard;
       if (quickSeniority !== "unknown") {
+        // Parse explicit candidate location/subdomain FIRST; never copy acc.hqCountry blindly.
         const inferredCountry =
-          inferCountryFromLocationOrLinkedIn(parsed.headline, hit.url) ||
-          acc.hqCountry ||
+          inferCountryFromLocationOrLinkedIn(parsed.location || parsed.headline, hit.url) ||
           undefined;
         personCard = {
           fullName: parsed.fullName,
           roleSeniority: quickSeniority,
           companyName: parsed.companyName || acc.displayName,
           companyDomain: acc.rootDomain || undefined,
+          location: parsed.location || undefined,
           country: inferredCountry,
           verbatimQuote: `${parsed.fullName} - ${parsed.headline}`.slice(0, 200),
-          confidence: 0.85,
+          confidence: inferredCountry ? 0.85 : 0.72,
         };
       } else {
         const extracted = await extractPe(
@@ -358,7 +461,7 @@ export async function executeAccountFirstDiscovery(
         company: acc.displayName,
         companyDomain: acc.rootDomain || undefined,
         accountId: acc.accountId,
-        location: personCard.location || acc.hqCountry || "",
+        location: personCard.location || personCard.country || "",
         score: evalRes.fitScore,
         fitScore: evalRes.fitScore,
         intentScore: evalRes.intentScore,

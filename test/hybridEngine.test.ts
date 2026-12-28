@@ -4,10 +4,13 @@ import { isFlagEnabled } from "../server/leadSearch/featureFlags.js";
 import {
   ensureAccountGraphSeeded,
   extractExclusionKeysFromLeads,
+  getAccountFirstMode,
+  getSeedAccountsForBrief,
   mergeHybridLeads,
   shouldRunAccountFirst,
   syncClassicLeadsIntoAccountGraph,
 } from "../server/leadSearch/accountGraph/hybridCoordinator.js";
+import { buildDeterministicProspectContract } from "../server/leadSearch/prospectContract.js";
 import { executeAccountFirstDiscovery } from "../server/leadSearch/accountGraph/accountFirstEngine.js";
 import {
   getAccountByDomain,
@@ -386,4 +389,131 @@ test("harmony audit fixes: country aliasing, ISO subdomains, object intent evide
   assert.ok(syncedFacts.some((f) => f.factKey === "uses_tool:clay"));
   assert.ok(syncedFacts.some((f) => f.factKey === "hiring"));
   assert.ok(syncedFacts.some((f) => f.factKey === "intent:hiring_outbound_sdr"));
+});
+
+test("session 8a8b7279 quality regressions: word-boundary ai, exclusion stripping, enterprise/junk block, /in/ guard, markdown parse, real geo, employer match, seed_classic default", async () => {
+  // 1. Default mode is seed_classic (unified pipeline, never bypassing Classic judge)
+  const prevMode = process.env.ACCOUNT_FIRST_ENGINE_MODE;
+  try {
+    delete process.env.ACCOUNT_FIRST_ENGINE_MODE;
+    assert.equal(getAccountFirstMode(), "seed_classic");
+    process.env.ACCOUNT_FIRST_ENGINE_MODE = "standalone";
+    assert.equal(getAccountFirstMode(), "standalone");
+  } finally {
+    if (prevMode === undefined) delete process.env.ACCOUNT_FIRST_ENGINE_MODE;
+    else process.env.ACCOUNT_FIRST_ENGINE_MODE = prevMode;
+  }
+
+  // 2. Exclusions must NOT leak into IcpSpec industries OR prospectContract company_type
+  const brief =
+    "Founders, Co-Founders, Owners, and Managing Directors of AI automation agencies with 5-25 employees in the US, UK, or Australia actively hiring Python developers, using n8n or Zapier, exclude solo consultants and SaaS vendors";
+  const spec = buildDeterministicIcpSpec(brief);
+  assert.equal(spec.version, "icp-v2");
+  assert.ok(!spec.industries.includes("saas"), "excluded 'SaaS vendors' must not leak into positive industries");
+  assert.ok(spec.industries.includes("ai"));
+
+  const contract = buildDeterministicProspectContract(brief);
+  const companyTypes = contract.requirements
+    .filter((r) => r.scope === "company_type" || r.scope === "company_industry")
+    .flatMap((r) => [r.sourcePhrase, ...r.acceptableTerms]);
+  assert.ok(
+    companyTypes.every((t) => !/^exclude\b/i.test(String(t || "").trim())),
+    `deterministic fallback must not leak 'exclude ...' into company_type: ${JSON.stringify(companyTypes)}`,
+  );
+
+  // 3. Word-boundary "ai" must NOT match "training"; EY & synthesized junk domains fail
+  const coachingAcc = upsertAccount({
+    accountId: "dom:jt-coaching-test.com",
+    rootDomain: "jt-coaching-test.com",
+    canonicalName: "jt coaching test",
+    displayName: "JT Coaching Test",
+    businessModel: "b2b_services",
+    industry: "Professional Training and Coaching",
+    hqCountry: "USA",
+    orgStatus: "verified",
+  });
+  assert.equal(evaluateAccountAgainstIcp(coachingAcc, [], spec).status, "unknown", "'training' must not match 'ai'");
+
+  const eyAcc = upsertAccount({
+    accountId: "dom:ey.com",
+    rootDomain: "ey.com",
+    canonicalName: "ey consulting",
+    displayName: "EY Consulting",
+    businessModel: "b2b_services",
+    industry: "AI consulting",
+    hqCountry: "USA",
+    orgStatus: "verified",
+  });
+  assert.equal(evaluateAccountAgainstIcp(eyAcc, [], spec).status, "fail", "EY must fail 5-25 size brief");
+
+  const fakeAcc = upsertAccount({
+    accountId: "dom:publishedaimlresearcher.com",
+    rootDomain: "publishedaimlresearcher.com",
+    canonicalName: "published ai ml researcher",
+    displayName: "Published AI/ML Researcher",
+    businessModel: "b2b_services",
+    industry: "AI consulting and development",
+    hqCountry: "USA",
+    orgStatus: "verified",
+  });
+  assert.equal(evaluateAccountAgainstIcp(fakeAcc, [], spec).status, "fail", "legacy synthesized domain must fail");
+
+  // 4. Good AI automation agency DOES pass and appears in getSeedAccountsForBrief
+  const goodAcc = upsertAccount({
+    accountId: "dom:real-flowbridge-test.io",
+    rootDomain: "real-flowbridge-test.io",
+    canonicalName: "real flowbridge test",
+    displayName: "FlowBridgeTest",
+    businessModel: "b2b_services",
+    industry: "AI automation agency",
+    hqCountry: "USA",
+    sizeBand: "11-50",
+    orgStatus: "verified",
+  });
+  const seed = await getSeedAccountsForBrief(brief, 20);
+  assert.ok(seed.accounts.some((e) => e.account.accountId === goodAcc.accountId));
+  assert.ok(!seed.accounts.some((e) => e.account.accountId === eyAcc.accountId));
+  assert.ok(!seed.accounts.some((e) => e.account.accountId === fakeAcc.accountId));
+  assert.ok(!seed.accounts.some((e) => e.account.accountId === coachingAcc.accountId));
+
+  // 5. executeAccountFirstDiscovery blocks /posts/, parses raw markdown names, rejects wrong geo & wrong employer
+  const afRes = await executeAccountFirstDiscovery({
+    sessionId: "af-quality-guards",
+    brief,
+    targetLimit: 5,
+    useLlmCompiler: false,
+    persistLeads: false,
+    ports: {
+      searchWeb: async (q) => {
+        if (!q.includes("FlowBridgeTest")) return [];
+        return [
+          {
+            title: "Random Event Post | LinkedIn",
+            url: "https://www.linkedin.com/posts/someone_flowbridgetest-event-12345",
+            content: "Founder at FlowBridgeTest speaking in New York.",
+          },
+          {
+            title: "https://www.linkedin.com/in/india-wrong-geo",
+            url: "https://www.linkedin.com/in/india-wrong-geo",
+            content: "# Ravindra Test\nHeadline: Founder at FlowBridgeTest\nLocation: Jaipur, Rajasthan, India\n",
+          },
+          {
+            title: "Other Co Founder - Founder at Unrelated Logistics | LinkedIn",
+            url: "https://www.linkedin.com/in/unrelated-logistics-guy",
+            content: "Founder at Unrelated Logistics in Austin, Texas. Mentioned FlowBridgeTest once.",
+          },
+          {
+            title: "https://www.linkedin.com/in/real-md-founder",
+            url: "https://www.linkedin.com/in/real-md-founder",
+            content: "# Alex Rivera\nHeadline: Co-Founder & Managing Director at FlowBridgeTest\nLocation: Austin, Texas, United States\n",
+          },
+        ];
+      },
+    },
+  });
+  assert.deepEqual(
+    afRes.leads.map((l) => l.fullName),
+    ["Alex Rivera"],
+  );
+  assert.ok(afRes.leads[0].location.includes("Austin"));
 });

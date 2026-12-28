@@ -681,10 +681,11 @@ describe('LLM gateway and provider fallback', () => {
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
     process.env.OPENAI_API_KEY = 'test-omniroute-key';
     process.env.OPENAI_PROVIDER_NAME = 'OmniRoute';
-    process.env.OPENAI_MODEL = 'gemini-4-hydrogen-sonar';
+    process.env.OPENAI_MODEL = 'gemini-helium-medium';
     process.env.LLM_MAX_RETRIES = '0';
 
     const llm = await importLLM('sse-inline-error');
+    assert.equal(llm.isReasoningProvider({ id: 'primary', model: 'gemini-helium-medium' }), true);
     assert.equal(llm.isReasoningProvider({ id: 'primary', model: 'gemini-4-hydrogen-sonar' }), true);
 
     const sseBody = [

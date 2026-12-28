@@ -178,7 +178,7 @@ export function isExhaustedQuotaError(
 
 const DEFAULT_PRIMARY_BASE = "https://byesu.com/v1";
 export const DEFAULT_PRIMARY_MODEL = "gpt-6.1-sol";
-export const DEFAULT_OMNIROUTE_MODEL = "gemini-4-hydrogen-sonar";
+export const DEFAULT_OMNIROUTE_MODEL = "gemini-helium-medium";
 const DEFAULT_OPENROUTER_BASE = "https://openrouter.ai/api/v1";
 const DEFAULT_OPENROUTER_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 const DEFAULT_GROQ_BASE = "https://api.groq.com/openai/v1";
@@ -218,8 +218,9 @@ export function isAtriaPrimary(): boolean {
 
 /**
  * Strips the failing 'antigravity/' routing prefix to ensure direct provider routing.
- * Also maps deprecated Gemini 3.8 Flash identifiers ('gemini-3.8-flash-high' and
- * 'gemini-3.8-flash-n') to the active OmniRoute model 'gemini-4-hydrogen-sonar'.
+ * Also maps deprecated Gemini 3.8 Flash identifiers ('gemini-3.8-flash-high',
+ * 'gemini-3.8-flash-n') and removed 'gemini-4-hydrogen-sonar' to the active
+ * OmniRoute model 'gemini-helium-medium'.
  */
 export function sanitizeModelName(model: string): string {
   if (!model) return model;
@@ -227,7 +228,11 @@ export function sanitizeModelName(model: string): string {
   if (trimmed.startsWith("antigravity/")) {
     return sanitizeModelName(trimmed.slice("antigravity/".length));
   }
-  if (trimmed === "gemini-3.8-flash-n" || trimmed === "gemini-3.8-flash-high") {
+  if (
+    trimmed === "gemini-3.8-flash-n" ||
+    trimmed === "gemini-3.8-flash-high" ||
+    trimmed === "gemini-4-hydrogen-sonar"
+  ) {
     return DEFAULT_OMNIROUTE_MODEL;
   }
   return trimmed;
@@ -310,7 +315,7 @@ function getConfiguredLLMProviders(): LLMProvider[] {
 
 const getGroqMaxOutputTokens = () =>
   Number(process.env.GROQ_MAX_OUTPUT_TOKENS || 950);
-const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemini.*high|gemini.*thinking|gemini-4-hydrogen(?:-[a-z0-9-]+)?)\b/i;
+const REASONING_MODEL_REGEX = /\b(gpt-5|gpt-6|o[134]|deepseek-r1|reasoning|gemini.*high|gemini.*thinking|gemini-helium(?:-[a-z0-9-]+)?|gemini-4-hydrogen(?:-[a-z0-9-]+)?)\b/i;
 
 const TASK_REASONING_EFFORT: Record<string, "low" | "medium" | "high"> = {
   judge: "high",

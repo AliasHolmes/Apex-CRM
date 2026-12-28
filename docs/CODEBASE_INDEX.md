@@ -218,7 +218,7 @@ Order is defined by `StageName` in `server/leadSearch/pipelineTypes.ts`:
 Cross-cutting invariants:
 
 - **Primary Provider Architecture** (`llm.ts`, ADR-0016/0019): the Tier 1 primary is configured from
-  `OPENAI_BASE`/`OPENAI_MODEL` (the shipped configuration is OmniRoute proxying `gemini-4-hydrogen-sonar`)
+  `OPENAI_BASE`/`OPENAI_MODEL` (the shipped configuration is OmniRoute proxying `gemini-helium-medium` as of 2026-12-28; legacy `gemini-4-hydrogen-sonar` and Gemini 3.8 tags alias to it)
   with up to `OPENAI_CONCURRENT_SLOTS` slots (runtime 8, unconstrained 65k output tokens). Byesu
   (`gpt-6.1-sol`, `BYESU_CONCURRENT_SLOTS=8`) is the Tier 2 secondary fallback; Groq (950 output token
   cap) and OpenRouter/Mistral form the resilient failsafe tier, invoked only when both primary and
@@ -1227,6 +1227,15 @@ Promoted Account-First to run ON by default in a two-phase Hybrid Cascade with t
 - **Expanded live backfill (`backfill.ts`) & hydrated DB**: Ingests `company_profiles`, `company_attribution_verdicts`, clean recurring `discovered_companies` (fixed concatenated `normalized_name` false-blocks, `signal_count >= 2` for net-new provisional rows), lead `companyAttribution`/`techStackHints`/`careerSignals`, inferred canonical `hq_country`, historical `mining_sessions`/`search_logs` prompts (`icp_specs`), and checkpoint/recent `match_scores`. Live `.apex-data/apex-crm.sqlite` migrated cleanly `v31 -> v32` (`PRAGMA integrity_check: ok`): `9,817` accounts (`6,092` verified, `3,993` with `hq_country`), `15,911` facts, `5,527 / 5,986` (`92.3%`) linked leads, `185` compiled `icp_specs`, `13,315` warm `match_scores`; all CRM workflow fields unchanged.
 - **Cross-module harmony fixes (`accountKey.ts`, `icpSpec.ts`, `db.ts`, `hybridCoordinator.ts`, `backfill.ts`)**: Centralized `normalizeBusinessModelLabel`, `normalizeGeoCountry`, `inferCountryFromLocationOrLinkedIn` (handling US cities/states incl. New Jersey/Jersey City and ISO LinkedIn subdomains), and `KNOWN_TOOL_KEYS` in `accountKey.ts`; fixed `countryMatches` false hard-fails on non-6 countries (`IE`, `FR`, `NZ`, etc.); expanded US/UK aliases in `queryAccountsForIcp`; updated `syncClassicLeadsIntoAccountGraph` to normalize `client_services_agency` -> `b2b_services`, handle both array- and object-shaped `companyIntentEvidence.buyingSignals`, and sync `techStackHints`/`careerSignals`/`hqCountry`.
 - **Verification**: Added `test/hybridEngine.test.ts` (6 tests covering flags, dedupe/merge, lazy seed, non-downgrading sync, `excludeList`, and harmony fixes). `npm run typecheck`, `npm run test:glyphs`, and full `npm test` (**`1,520 pass / 0 fail`** across **213 suites**) all green.
+
+### 9.49 Primary Model Switch to OmniRoute `gemini-helium-medium` (2026-12-28)
+
+After updating local OmniRoute (`http://localhost:20128/v1`, `373` models), `gemini-4-hydrogen-sonar` was removed from `/v1/models` and returned HTTP `404 Not Found`. Verified live probes against `antigravity/gemini-helium-*` and bare `gemini-helium-medium` (`3.57s` normal, `5.10s` `reasoning_effort: "none"` + `json_object` with `X-OmniRoute-Strip-Reasoning: true`), then promoted `gemini-helium-medium` as Tier 1 primary:
+
+- **`server/services/llm.ts`**: Updated `DEFAULT_OMNIROUTE_MODEL` to `"gemini-helium-medium"`, extended `sanitizeModelName` to alias removed `"gemini-4-hydrogen-sonar"` -> `DEFAULT_OMNIROUTE_MODEL`, and added `gemini-helium(?:-[a-z0-9-]+)?` to `REASONING_MODEL_REGEX`.
+- **`server/leadSearch/telemetry.ts`**: Added `$0.00` local OmniRoute entries for `gemini-helium-medium`, `gemini-helium-high`, and `gemini-helium-low` in `DEFAULT_MODEL_COST_PER_1M`, retaining `gemini-4-hydrogen-sonar` for historical replay.
+- **`.env` & `.env.example`**: Switched `OPENAI_MODEL="gemini-helium-medium"`.
+- **Tests & Docs**: Updated `byesuProvider.test.ts`, `llmFallback.test.ts`, `llmRetryUsageAccumulation.test.ts`, `stallDetectionAndRetry.test.ts`, `CONTEXT.md`, `README.md`, `docs/CODEBASE_INDEX.md`, and dated amendment notes in ADRs `0016`, `0017`, and `0019`.
 
 ## 10. Recommended next actions
 

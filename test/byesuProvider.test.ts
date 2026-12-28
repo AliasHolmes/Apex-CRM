@@ -90,44 +90,46 @@ describe('Byesu Primary Provider Registration & Configuration', () => {
     assert.equal(llm.getPrimaryLLMModel(), 'gpt-6.1-sol');
   });
 
-  it('sanitizes model names by stripping antigravity/ prefix and aliasing deprecated Gemini 3.8 to gemini-4-hydrogen-sonar', async () => {
+  it('sanitizes model names by stripping antigravity/ prefix and aliasing deprecated Gemini 3.8 / removed Hydrogen to gemini-helium-medium', async () => {
     process.env.OPENAI_API_KEY = 'test-key';
-    process.env.OPENAI_MODEL = 'antigravity/gemini-4-hydrogen-sonar';
+    process.env.OPENAI_MODEL = 'antigravity/gemini-helium-medium';
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
 
     const llm = await importLLM('antigravity-sanitization');
-    assert.equal(llm.sanitizeModelName('antigravity/gemini-4-hydrogen-sonar'), 'gemini-4-hydrogen-sonar');
-    assert.equal(llm.sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
-    assert.equal(llm.sanitizeModelName('gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
-    assert.equal(llm.getPrimaryLLMModel(), 'gemini-4-hydrogen-sonar');
+    assert.equal(llm.sanitizeModelName('antigravity/gemini-helium-medium'), 'gemini-helium-medium');
+    assert.equal(llm.sanitizeModelName('antigravity/gemini-4-hydrogen-sonar'), 'gemini-helium-medium');
+    assert.equal(llm.sanitizeModelName('gemini-4-hydrogen-sonar'), 'gemini-helium-medium');
+    assert.equal(llm.sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-helium-medium');
+    assert.equal(llm.sanitizeModelName('gemini-3.8-flash-high'), 'gemini-helium-medium');
+    assert.equal(llm.getPrimaryLLMModel(), 'gemini-helium-medium');
 
     const primary = llm.getLLMProviderSummaries().find((p: any) => p.id === 'primary');
     assert.ok(primary);
-    assert.equal(primary.model, 'gemini-4-hydrogen-sonar');
+    assert.equal(primary.model, 'gemini-helium-medium');
 
     let dispatchedModel = '';
     globalThis.fetch = (async (_url: any, init?: any) => {
       const body = init?.body ? JSON.parse(String(init.body)) : {};
       dispatchedModel = body.model;
       return jsonResponse({
-        model: 'gemini-4-hydrogen-sonar',
+        model: 'gemini-helium-medium',
         choices: [{ finish_reason: 'stop', message: { content: 'hello' } }],
         usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
       });
     }) as any;
 
     await llm.openAIText('test prompt', '', { maxRetries: 0 });
-    assert.equal(dispatchedModel, 'gemini-4-hydrogen-sonar');
+    assert.equal(dispatchedModel, 'gemini-helium-medium');
     assert.ok(!dispatchedModel.includes('antigravity'));
   });
 
-  it('defaults local OmniRoute primary base to gemini-4-hydrogen-sonar when OPENAI_MODEL is unset', async () => {
+  it('defaults local OmniRoute primary base to gemini-helium-medium when OPENAI_MODEL is unset', async () => {
     process.env.OPENAI_API_KEY = 'test-key';
     process.env.OPENAI_BASE = 'http://localhost:20128/v1';
 
-    const llm = await importLLM('omniroute-default-hydrogen');
+    const llm = await importLLM('omniroute-default-helium');
     assert.equal(llm.getPrimaryLLMProvider(), 'OmniRoute');
-    assert.equal(llm.getPrimaryLLMModel(), 'gemini-4-hydrogen-sonar');
+    assert.equal(llm.getPrimaryLLMModel(), 'gemini-helium-medium');
   });
 
   it('guarantees Tier 1 (Byesu) takes precedence over Tier 2 failsafes (Groq, OpenRouter)', async () => {

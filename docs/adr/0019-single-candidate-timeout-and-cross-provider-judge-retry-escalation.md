@@ -55,4 +55,4 @@ However, forensic inspection of the 5 LLM errors recorded in the session reveale
 
 - Dense candidate profile evaluations now have a comfortable 35–45s safety buffer beyond normal 160–175s reasoning times, eliminating premature 180s cutoffs.
 - If OmniRoute encounters an upstream stall, the retry immediately shifts to Byesu (`gpt-6.1-sol`), rescuing candidates without delay or unnecessary downgrades to `unverified`.
-- Zero impact on standard calls: default extraction, attribution, and initial judging remain on the primary provider (`gemini-4-hydrogen-sonar`).
+- Zero impact on standard calls: default extraction, attribution, and initial judging remain on the primary provider (`gemini-helium-medium` as of 2026-12-28; originally `gemini-4-hydrogen-sonar` prior to OmniRoute update).

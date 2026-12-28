@@ -137,7 +137,7 @@ Within `spans[0]`:
   - On error: `{ code: 2, message: payload.errorMessage }` (`STATUS_CODE_ERROR`).
 - **GenAI Semantic Convention Attributes**:
   - `gen_ai.system`: `stringValue: payload.provider` (e.g. `"omniroute"`, `"byesu"`, `"groq"`).
-  - `gen_ai.request.model`: `stringValue: payload.model` (e.g. `"gemini-4-hydrogen-sonar"`, `"gpt-6.1-sol"`).
+  - `gen_ai.request.model`: `stringValue: payload.model` (e.g. `"gemini-helium-medium"`, `"gpt-6.1-sol"`).
   - `gen_ai.usage.input_tokens`: `intValue: Math.max(0, payload.inputTokens || 0)`.
   - `gen_ai.usage.output_tokens`: `intValue: Math.max(0, payload.outputTokens || 0)`.
   - `gen_ai.usage.total_tokens`: `intValue: Math.max(0, payload.totalTokens || 0)`.

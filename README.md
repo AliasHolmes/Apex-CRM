@@ -29,7 +29,7 @@ Its primary workflow is intentionally practical:
 3. **Stage-Pipelined High-Efficiency Engine**:
    - Executes **Two-Wave Parallel Retrieval** across Tavily and Bright Data simultaneously, with vagueness-aware depth (`vague: 20 + advanced recall`, `rich: precision-tuned`), cross-round **Retrieval Cache** (`retrievalCache.ts`), and a bounded **complexity-aware query rewriter** (`queryRewriter.ts`) as second-chance zero-yield recovery.
    - Applies **Fast Deterministic Pre-Filter Gate** to discard CRM duplicates and non-compliant profiles in 0ms without invoking extraction LLMs.
-   - Enforces **Provider Slot Concurrency & Unconstrained Reasoning** (`withProviderFallback`): establishes OmniRoute (`gemini-4-hydrogen-sonar`) as the Tier 1 primary engine provider with 8 concurrent slots, unconstrained 65k output tokens, and high reasoning effort, backed by Byesu (`gpt-6.1-sol`) as secondary fallback (8 slots) and Groq/Mistral as failsafe tier, achieving safe high-throughput execution without rate limits or timeouts.
+   - Enforces **Provider Slot Concurrency & Unconstrained Reasoning** (`withProviderFallback`): establishes OmniRoute (`gemini-helium-medium`) as the Tier 1 primary engine provider with 8 concurrent slots, unconstrained 65k output tokens, and high reasoning effort, backed by Byesu (`gpt-6.1-sol`) as secondary fallback (8 slots) and Groq/Mistral as failsafe tier, achieving safe high-throughput execution without rate limits or timeouts.
    - Reuses verified evaluations via **Candidate Verdict Cache** (`candidateVerdicts.ts`) and **Company Attribution Persistence** (`companyAttribution.ts`) in SQLite Schema v30.
    - Matches with **alias-first normalization** (`aliasMap.ts`): `MD`, `VP`, `US`/`USA`, ISO regions resolve in 0ms with no network calls.
 4. **Signal-to-Company Reverse Flywheel**: Discovered hiring/tooling triggers on the open web immediately feed prioritized executive search queries.
@@ -148,7 +148,7 @@ flowchart TD
 - **Upstream CRM Feedback, JSON Metro Saturation & Cross-Session Company Seeding**: Reads existing company domains, metro saturation counts (including SQLite JSON `$.profile.location` and `$.profile.city`), and cross-session `discovered_companies` (`readDiscoveredCompanyNames(25)`). Passes known domains directly into Tavily's `exclude_domains` parameter and directs the query strategist to pivot away from saturated hubs ($\ge 15$ leads) with negative search operators.
 - **Deterministic Pre-Judge Role Triage**: Discards individual contributors (`intern`, `staff engineer`, `ml engineer`, `data scientist`, `recruiter`, `account executive`) in 0ms when the contract specifies leadership roles. Acronyms (`MD`, `VP`, `CTO`, `CRO`) are expanded before matching.
 - **Pre-Judge Context Grounding**: Executes a lightweight, non-LLM site probe (~250ms) to fetch the root `<meta name="description">` or `<title>` for ambiguous accounts, appending verified business context before semantic evaluation.
-- **Primary Provider Concurrency**: OmniRoute (`gemini-4-hydrogen-sonar`) serves as the Tier 1 primary engine provider with up to 8 concurrent slots (`OPENAI_CONCURRENT_SLOTS=8`), achieving full parity with Byesu (`gpt-6.1-sol`, `BYESU_CONCURRENT_SLOTS=8`). Groq and OpenRouter/Mistral form the resilient failsafe tier used only when both primary and secondary providers are unavailable; see ADR-0016.
+- **Primary Provider Concurrency**: OmniRoute (`gemini-helium-medium`) serves as the Tier 1 primary engine provider with up to 8 concurrent slots (`OPENAI_CONCURRENT_SLOTS=8`), achieving full parity with Byesu (`gpt-6.1-sol`, `BYESU_CONCURRENT_SLOTS=8`). Groq and OpenRouter/Mistral form the resilient failsafe tier used only when both primary and secondary providers are unavailable; see ADR-0016.
 - **Contract-Aware Calibrated Judging**: `rankLeadForFinalSelection` weights hard-requirement coverage (`1.2x` spread) with active soft-signal boost (`0.4x`); evidence quote checks are symmetrically alias-aware (`MD` <-> `managing director`, `US` <-> `United States`).
 - **Quantized Adaptive Controller & Constraint Retention**: MAB priors pool by 24 deterministic brief centroids (`centroid_<cluster>_<00-23>`) with `historicalYield` keyed by `domain_cluster|family|lane|provider` and ` seedAdaptiveRandom` deterministic test support; `contract_guard` tasks are preserved above the `maxTasks+2` cap so hard-requirement coverage is never pruned.
 - **CRM Workflow Preservation & Persistence Status Fidelity**: Same-identity engine upserts refresh objective profile and score attributes while preserving human-managed `stage`, `reviewStatus`, `nextAction`, and `notes` unless `forceOverwrite: true` is passed. Session and search-log statuses (`success | partial_success | error`) are derived from actual persistence counts rather than hardcoded.
@@ -162,7 +162,7 @@ flowchart TD
 
 #### 12. Primary Provider Concurrency & Decoupled Timeouts (ADR-0016)
 
-- **OmniRoute Primary Architecture**: Configures primary concurrency slots (`OPENAI_CONCURRENT_SLOTS=8`) with Gemini 4 Hydrogen (`gemini-4-hydrogen-sonar`) and unconstrained 65k output tokens, backed by Byesu GPT-6.1 (`gpt-6.1-sol`, 8 slots) as secondary fallback.
+- **OmniRoute Primary Architecture**: Configures primary concurrency slots (`OPENAI_CONCURRENT_SLOTS=8`) with Gemini Helium Medium (`gemini-helium-medium`; upgraded 2026-12-28 after OmniRoute retired `gemini-4-hydrogen-sonar`) and unconstrained 65k output tokens, backed by Byesu GPT-6.1 (`gpt-6.1-sol`, 8 slots) as secondary fallback.
 - **Dynamic Timeout Scaling & Cloudflare Decoupling**: Uses `computeByesuDynamicTimeoutMs` with Cloudflare proxy limits (`115,000ms`) applied strictly to Byesu targets, while local OmniRoute and direct endpoints scale dynamically up to a generous 300,000ms ceiling with 75s planner hard timeouts and 20s health check probes.
 
 #### 13. Persistent Candidate Verdicts & Company Attribution (Schema v30)
@@ -245,7 +245,7 @@ flowchart TD
 
 #### 22. Model-Aware Cost & Token Accounting (Schema v30)
 
-- **Model-Aware Cost Rates** (`telemetry.ts`): `estimateLLMCostUsd` resolves `DEFAULT_MODEL_COST_PER_1M` (including `gemini-4-hydrogen-sonar` at `$0` local OmniRoute, `devstral-2512`, and `qwen/qwen3.8-27b` alongside legacy entries) before the provider-level table; environment overrides still take precedence.
+- **Model-Aware Cost Rates** (`telemetry.ts`): `estimateLLMCostUsd` resolves `DEFAULT_MODEL_COST_PER_1M` (including `gemini-helium-medium` at `$0` local OmniRoute, `devstral-2512`, and `qwen/qwen3.8-27b` alongside legacy entries including `gemini-4-hydrogen-sonar`) before the provider-level table; environment overrides still take precedence.
 - **Reasoning & Cached Token Telemetry** (`llm.ts`, `db.ts`): streaming and non-streaming usage details propagate `reasoningTokens`/`cachedTokens` through `LLMUsage` and `LLMProviderAttempt` into the new Schema v30 `llm_stage_logs` columns alongside `cost_usd` and `prompt_version`.
 - **Search-Credit Cost Rollup** (`telemetry.ts`): `CostSummary` now reports `searchCredits` (Tavily/Bright Data call counts) and `searchCostUsd`, folding search spend into `estimatedUsd` and `costPerAcceptedLead`.
 
@@ -308,10 +308,10 @@ cp .env.example .env
 A minimal `.env` setup:
 
 ```env
-# Primary LLM Provider: OmniRoute (Gemini 4 Hydrogen)
+# Primary LLM Provider: OmniRoute (Gemini Helium Medium)
 OPENAI_API_KEY="your_omniroute_or_openai_key"
 OPENAI_BASE="http://localhost:20128/v1"
-OPENAI_MODEL="gemini-4-hydrogen-sonar"
+OPENAI_MODEL="gemini-helium-medium"
 OPENAI_PROVIDER_NAME="OmniRoute"
 OPENAI_CONCURRENT_SLOTS="8"
 

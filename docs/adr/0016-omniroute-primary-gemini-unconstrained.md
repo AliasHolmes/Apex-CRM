@@ -81,3 +81,9 @@ The direct provider candidate chain in [`server/services/llm.ts`](../../server/s
 - High-depth Gemini 4 Hydrogen chain-of-thought deliberation is fully preserved across structured JSON output tasks without token starvation or truncation.
 - Search rounds complete with higher candidate yield, richer evidence grounding, and lower latency through 6-slot parallel execution.
 - Byesu remains available as a seamless secondary fallback without data leakage to external models.
+
+---
+
+## Amendment (2026-12-28)
+
+After updating local OmniRoute, `gemini-4-hydrogen-sonar` was removed from `/v1/models` and returned HTTP `404`. The active Tier 1 primary model is now **`gemini-helium-medium`** (`DEFAULT_OMNIROUTE_MODEL` in `server/services/llm.ts`, `OPENAI_MODEL` in `.env`/`.env.example`), with `sanitizeModelName` aliasing legacy `gemini-4-hydrogen-sonar` and Gemini 3.8 identifiers to `gemini-helium-medium`. Historical decision text above is preserved as recorded.

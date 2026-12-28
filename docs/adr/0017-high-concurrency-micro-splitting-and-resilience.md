@@ -86,3 +86,9 @@ Following the transition to OmniRoute proxying `gemini-4-hydrogen-sonar` with un
 - Enterprise leads are appropriately qualified without false-positive admission drops.
 - Provider rate limits are managed cleanly with dynamic cooldown backoffs.
 - Zero ghost domain profiles or broken LinkedIn URLs are committed to the CRM.
+
+---
+
+## Amendment (2026-12-28)
+
+The active Tier 1 OmniRoute primary model switched from `gemini-4-hydrogen-sonar` (HTTP `404` after OmniRoute update) to **`gemini-helium-medium`** (`DEFAULT_OMNIROUTE_MODEL` in `server/services/llm.ts`). Context above is preserved as historical record.

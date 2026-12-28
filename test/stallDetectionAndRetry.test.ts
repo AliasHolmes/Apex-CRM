@@ -400,13 +400,15 @@ test('Reasoning deltas reset inactivity and do not pollute accumulated text outp
   }
 });
 
-test('sanitizeModelName strips antigravity/ prefix and aliases deprecated Gemini 3.8 tags to gemini-4-hydrogen-sonar', () => {
-  assert.equal(sanitizeModelName('gemini-3.8-flash-n'), 'gemini-4-hydrogen-sonar');
-  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-n'), 'gemini-4-hydrogen-sonar');
-  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
-  assert.equal(sanitizeModelName('gemini-3.8-flash-high'), 'gemini-4-hydrogen-sonar');
-  assert.equal(sanitizeModelName('antigravity/gemini-4-hydrogen-sonar'), 'gemini-4-hydrogen-sonar');
-  assert.equal(sanitizeModelName('gemini-4-hydrogen-sonar'), 'gemini-4-hydrogen-sonar');
+test('sanitizeModelName strips antigravity/ prefix and aliases deprecated Gemini 3.8 / removed Hydrogen tags to gemini-helium-medium', () => {
+  assert.equal(sanitizeModelName('gemini-3.8-flash-n'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-n'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('antigravity/gemini-3.8-flash-high'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('gemini-3.8-flash-high'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('antigravity/gemini-4-hydrogen-sonar'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('gemini-4-hydrogen-sonar'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('antigravity/gemini-helium-medium'), 'gemini-helium-medium');
+  assert.equal(sanitizeModelName('gemini-helium-medium'), 'gemini-helium-medium');
   assert.equal(sanitizeModelName('gpt-6.1-sol'), 'gpt-6.1-sol');
 });
 

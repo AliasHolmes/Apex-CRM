@@ -116,7 +116,7 @@ const hostnameFor = (url: string) => {
 const isPublicDomain = (hostname: string) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(hostname);
 
 const NON_COMPANY_PATH_REGEX =
-  /\/(?:register|login|log-in|signin|sign-in|signup|sign-up|auth|oauth|sso|account|profiles?|listings?|directory)(?:\/|\?|#|$)|\/agency\/[^/?#]+-\d+(?:\/|\?|#|$)/i;
+  /\/(?:register|login|log-in|signin|sign-in|signup|sign-up|auth|oauth|sso|account|profiles?|listings?|directory|privacy|privacy-policy|terms|terms-of-service|legal|cookies?|disclaimer|policies?)(?:\/|\?|#|$)|\/agency\/[^/?#]+-\d+(?:\/|\?|#|$)/i;
 
 const DIRECTORY_COMPANY_PATH_REGEX = /^\/company\/[^/?#]+/i;
 

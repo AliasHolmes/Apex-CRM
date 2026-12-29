@@ -28,6 +28,7 @@ import { scheduleAdaptiveRetrievalTasks } from "../server/leadSearch/adaptiveSch
 import { estimateLLMCostUsd } from "../server/leadSearch/telemetry.js";
 import { validateEngineConfig } from "../server/configValidation.js";
 import { findCompanyWebsite } from "../server/leadSearch/companyIntent.js";
+import { runIntentEnrichment } from "../server/leadSearch/intentEnrichment.js";
 import { extractPostSnippets } from "../server/leadSearch/linkedinPostIntent.js";
 
 test("Step 1: accountKey blocks guessed domains, flags fake synthesized slugs, keeps real *com.com", () => {
@@ -430,4 +431,40 @@ test("Telemetry audit fixes: reject auth/directory URLs, strip Bing footer, bloc
   assert.equal(isValidFlywheelCompany("Nebor Blog"), false);
   assert.equal(isValidFlywheelCompany("AI Weekly Podcast"), false);
   assert.equal(isValidFlywheelCompany("Best of AI Newsletter"), false);
+});
+
+test("Phase 4 wall-clock abort retains partial results instead of throwing AbortError", async () => {
+  const controller = new AbortController();
+  const lead: any = {
+    id: "l1",
+    fullName: "Ada Lovelace",
+    currentCompany: "Slow Agency",
+    contactDetails: { website: "https://slowagency.example.com" },
+    finalSelectionScore: 7,
+  };
+  const stats = await runIntentEnrichment({
+    qualifiedLeads: new Map([["l1", lead]]),
+    contract: { brief: "AI agency", requirements: [], intentSignals: undefined } as any,
+    companyIntentMaxPerSearch: 5,
+    companyIntentConcurrency: 1,
+    ttlDays: 7,
+    brightDataSearch: async () => {
+      controller.abort();
+      await new Promise((r) => setTimeout(r, 20));
+      return [];
+    },
+    sessionAbortSignal: controller.signal,
+    logEvent: () => {},
+    recordTrace: () => {},
+  });
+  assert.equal(typeof stats.attempted, "number");
+
+  // Legal policy URL must be rejected by findCompanyWebsite (distinct name avoids prior test cache)
+  const policyFiltered = await findCompanyWebsite({
+    companyName: "ZyloPolicyCheck",
+    brightDataSearch: async () => [
+      { title: "ZyloPolicyCheck Policies", url: "https://www.zylopolicycheck.com/pages/policies", content: "Legal" },
+    ],
+  });
+  assert.equal(policyFiltered, null);
 });

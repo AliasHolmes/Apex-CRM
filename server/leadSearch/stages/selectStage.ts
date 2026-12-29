@@ -245,6 +245,25 @@ export async function executeSelectStage(
         if (stats) {
           (stats as any).companyIntent = companyIntentStats;
         }
+      } catch (err: any) {
+        if (state.abortController.signal.aborted) throw err;
+        if (phase4.signal.aborted || err?.name === "AbortError") {
+          logEvent("[PHASE4_TIMEOUT_MS] Partial Phase 4 enrichment retained; continuing to Phase 5 / selection.");
+          if (stats) {
+            (stats as any).companyIntent = {
+              attempted: leadsNeedingIntent.length,
+              cacheHits: 0,
+              noSite: 0,
+              noSignal: 0,
+              succeeded: 0,
+              failed: 0,
+              companiesDeduped: 0,
+              timedOut: true,
+            };
+          }
+        } else {
+          throw err;
+        }
       } finally {
         phase4.cleanup();
       }
@@ -324,6 +343,24 @@ export async function executeSelectStage(
       });
       (stats as any).linkedinPostIntent = postIntentStats;
       logEvent(`Phase 5 complete: ${postIntentStats.succeeded} enriched, ${postIntentStats.cacheHits} cache hits, ${postIntentStats.noResults} no-results, ${postIntentStats.llmSkipped} skipped, ${postIntentStats.failed} failed.`);
+    } catch (err: any) {
+      if (state.abortController.signal.aborted) throw err;
+      if (phase5.signal.aborted || err?.name === "AbortError") {
+        logEvent("[PHASE5_TIMEOUT_MS] Partial Phase 5 enrichment retained; continuing to selection/persistence.");
+        if (stats) {
+          (stats as any).linkedinPostIntent = {
+            attempted: leadsNeedingPostIntent.length,
+            cacheHits: 0,
+            noResults: 0,
+            llmSkipped: 0,
+            succeeded: 0,
+            failed: 0,
+            timedOut: true,
+          };
+        }
+      } else {
+        throw err;
+      }
     } finally {
       phase5.cleanup();
     }

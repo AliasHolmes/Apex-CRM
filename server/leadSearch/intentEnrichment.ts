@@ -218,11 +218,20 @@ export async function runIntentEnrichment(options: IntentEnrichmentOptions): Pro
     });
   }
 
-  // 4. Run provider queue synchronously (awaited)
-  await runProviderQueue(tasks, {
-    concurrency: companyIntentConcurrency,
-    signal: sessionAbortSignal
-  });
+  // 4. Run provider queue synchronously (awaited); if the phase-local abort
+  // fires (e.g. PHASE4_TIMEOUT_MS wall-clock cap), retain already-scraped
+  // enrichedEntries and proceed cleanly to TF-IDF rescoring instead of
+  // aborting the entire mining session.
+  try {
+    await runProviderQueue(tasks, {
+      concurrency: companyIntentConcurrency,
+      signal: sessionAbortSignal
+    });
+  } catch (err: any) {
+    if (err?.name !== 'AbortError' && !sessionAbortSignal?.aborted) {
+      throw err;
+    }
+  }
 
   // 5. Pass 2: Deterministic TF-IDF rescoring using the completed SignalCorpus
   for (const entry of enrichedEntries) {

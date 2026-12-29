@@ -807,10 +807,16 @@ export async function runLinkedInPostIntentEnrichment(
     };
   });
 
-  await runProviderQueue(tasks, {
-    concurrency,
-    signal: sessionAbortSignal
-  });
+  try {
+    await runProviderQueue(tasks, {
+      concurrency,
+      signal: sessionAbortSignal
+    });
+  } catch (err: any) {
+    if (err?.name !== 'AbortError' && !sessionAbortSignal?.aborted) {
+      throw err;
+    }
+  }
 
   if (sessionAbortSignal?.aborted) {
     return stats;
@@ -833,10 +839,11 @@ export async function runLinkedInPostIntentEnrichment(
     batches.push({ batch: pendingLlm.slice(i, i + BATCH_SIZE), index: i });
   }
 
-  await runProviderQueue(
-    batches.map(({ batch }, batchNo): ProviderQueueTask<void> => ({
-      id: `post-intent-batch-${batchNo + 1}`,
-      run: async () => {
+  try {
+    await runProviderQueue(
+      batches.map(({ batch }, batchNo): ProviderQueueTask<void> => ({
+        id: `post-intent-batch-${batchNo + 1}`,
+        run: async () => {
       const candidateInputs = batch.map((item, idx) => ({
         candidateId: String(item.lead.id || `${item.handle}-${batchNo + idx}`),
         postContext: item.postContext,
@@ -916,6 +923,11 @@ export async function runLinkedInPostIntentEnrichment(
       signal: sessionAbortSignal,
     },
   );
+  } catch (err: any) {
+    if (err?.name !== 'AbortError' && !sessionAbortSignal?.aborted) {
+      throw err;
+    }
+  }
 
   recordTrace({
     phase: 'candidate_processing',

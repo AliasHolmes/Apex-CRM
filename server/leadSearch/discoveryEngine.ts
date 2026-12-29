@@ -569,11 +569,16 @@ export async function executeDiscoverySession(
         },
       });
     } catch (err: any) {
-      const classified = classifyBrightDataError(err);
-      brightDataStats.failed++;
-      const reasonKey = classified.reasonCode || "unknown_error";
-      brightDataStats.failureReasons[reasonKey] =
-        (brightDataStats.failureReasons[reasonKey] || 0) + 1;
+      const isAbort = Boolean(options.signal?.aborted) || err?.name === "AbortError";
+      // Round-lane calls are already recorded in retrieveStage.ts; only record here
+      // for Phase 4/5 callers that invoke trackableBrightDataSearch directly.
+      if (!isAbort && phaseLabel.startsWith("phase_")) {
+        const classified = classifyBrightDataError(err);
+        brightDataStats.failed++;
+        const reasonKey = classified.reasonCode || "unknown_error";
+        brightDataStats.failureReasons[reasonKey] =
+          (brightDataStats.failureReasons[reasonKey] || 0) + 1;
+      }
       throw err;
     }
 
@@ -619,11 +624,15 @@ export async function executeDiscoverySession(
         },
       });
     } catch (err: any) {
-      const classified = classifyBrightDataError(err);
-      brightDataStats.failed += queries.length;
-      const reasonKey = classified.reasonCode || "unknown_error";
-      brightDataStats.failureReasons[reasonKey] =
-        (brightDataStats.failureReasons[reasonKey] || 0) + queries.length;
+      const isAbort = Boolean(options.signal?.aborted) || err?.name === "AbortError";
+      // retrieveStage.ts records round-lane batch failures; avoid double-counting.
+      if (!isAbort && phaseLabel.startsWith("phase_")) {
+        const classified = classifyBrightDataError(err);
+        brightDataStats.failed += queries.length;
+        const reasonKey = classified.reasonCode || "unknown_error";
+        brightDataStats.failureReasons[reasonKey] =
+          (brightDataStats.failureReasons[reasonKey] || 0) + queries.length;
+      }
       throw err;
     }
 

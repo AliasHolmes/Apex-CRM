@@ -193,6 +193,15 @@ export async function executeEnrichStage(
     );
   };
 
+  // Pre-register every candidate's queryRun BEFORE onTargetsReady fires for the
+  // streaming judge seam; otherwise judgeStage falls back to [unattributed] and
+  // corrupts query_performance hard-fail attribution.
+  for (const row of postFilterLeads) {
+    if (row?.lead && row?.evidenceMeta?.queryRun && !leadQueryRuns.get(row.lead)) {
+      leadQueryRuns.set(row.lead, row.evidenceMeta.queryRun);
+    }
+  }
+
   // 1. Post-Filter Bright Data Profile Enrichment (Deep Scrape)
   if (profileEnrichmentStage === "post_filter") {
     if (state.qualifiedLeads.length >= config.targetLimit) {

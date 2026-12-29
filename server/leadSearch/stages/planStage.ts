@@ -1132,7 +1132,7 @@ export async function executePlanStage(
  * share of the previous round made broader persona queries unproductive.
  */
 const NON_COMPANY_FLYWHEEL_REGEX =
-  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|blog|partner\s+directory|solutions\s+partner|gtm\s+engineering|case\s+stud(?:y|ies)|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
+  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|directories|blog|blogs|news|magazine|podcasts?|guides?|forums?|newsletters?|reviews?|rankings?|top\s+\d+|best\s+of|partner\s+directory|solutions\s+partner|gtm\s+engineering|case\s+stud(?:y|ies)|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
 
 export function dedupeRepeatedQueryPhrases(query: string): string {
   const cleaned = String(query || "").replace(/\s+/g, " ").trim();

@@ -56,6 +56,10 @@ export async function probeLinkedInUrlLiveness(
         signal: controller.signal,
       });
       const code = Number(res.status || 0);
+      // Release keep-alive socket immediately on body-carrying responses (e.g. GET fallback).
+      if (typeof (res as any)?.body?.cancel === "function") {
+        (res as any).body.cancel().catch(() => {});
+      }
       if (code === 404 || code === 410) {
         return { url, status: "dead", httpStatus: code };
       }

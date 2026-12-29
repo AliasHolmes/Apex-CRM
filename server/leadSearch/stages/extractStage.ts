@@ -1490,8 +1490,9 @@ Evidence:
         },
       });
       if (extractedLeads.length === 0) {
+        // Empty 200 OK array means the chunk held no qualifying profiles, not an LLM outage.
+        // Only thrown errors in catch() below increment extractionFailuresThisRound.
         noteRejection("llm_extraction_empty");
-        extractionFailuresThisRound++;
       }
       return extractedLeads;
     } catch (e: any) {

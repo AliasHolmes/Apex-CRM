@@ -427,9 +427,9 @@ export async function executeSelectStage(
       uniqueCandidates: run.uniqueCandidates || 0,
       extractedCandidates: run.extractedLeads || 0,
       acceptedCandidates: run.acceptedLeads || 0,
-      duplicateCandidates:
-        (run.rejectionReasons?.duplicate_existing_lead || 0) +
-        Math.max(0, (run.rawCandidates || 0) - (run.uniqueCandidates || 0)),
+      // Count actual CRM duplicates only; non-/in/ rejections and open-web
+      // signal/account pages must not inflate duplicate_candidates.
+      duplicateCandidates: run.rejectionReasons?.duplicate_existing_lead || 0,
       searchLatencyMs: run.searchLatencyMs || 0,
       providerUnits: run.providerUnits || 0,
       qualifiedCandidates: run.qualifiedFinalists,

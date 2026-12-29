@@ -105,6 +105,8 @@ export const DIRECTORY_AND_MEDIA_DOMAINS = [
   'lusha.com',
   'cognism.com',
   'seamless.ai',
+  'welcome.ai',
+  'aplaceformom.com',
 ] as const;
 
 /**

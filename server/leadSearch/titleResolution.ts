@@ -89,10 +89,16 @@ export function resolveTitleFromQualification(
     const atMatch = quote.match(/\b(?:at|@)\s+([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Z][A-Za-z0-9&.'-]*){0,2})/);
     if (atMatch?.[1] && companyTokens.length > 0) {
       const quotedCompany = atMatch[1].toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim();
-      const hasOverlap = companyTokens.some((tok) => quotedCompany.includes(tok));
-      const fullCurrentMatch = quotedCompany.includes(currentCompany.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim());
-      if (!hasOverlap && !fullCurrentMatch) {
-        return null;
+      const isNonCompanyTarget =
+        /^(?:stealth|stealth mode|remote|freelance|independent|self employed|san francisco|new york|los angeles|austin|chicago|boston|miami|seattle|denver|atlanta|dallas|houston|london|manchester|toronto|vancouver|sydney|melbourne|brisbane|berlin|munich|dublin|singapore|dubai|paris|amsterdam|united states|united kingdom|usa|uk|canada|australia|germany|india|europe)$/.test(
+          quotedCompany,
+        );
+      if (!isNonCompanyTarget) {
+        const hasOverlap = companyTokens.some((tok) => quotedCompany.includes(tok));
+        const fullCurrentMatch = quotedCompany.includes(currentCompany.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim());
+        if (!hasOverlap && !fullCurrentMatch) {
+          return null;
+        }
       }
     }
   }

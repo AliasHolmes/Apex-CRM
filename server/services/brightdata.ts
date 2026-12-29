@@ -2985,8 +2985,16 @@ export async function brightDataSearchBatch(
           }
 
           const items = Array.isArray(parsed) ? parsed : [];
+          const normQueryKey = (q: string) => q.replace(/\s+/g, " ").trim().toLowerCase();
+          const cleanQueryByNorm = new Map(cleanQueries.map((q) => [normQueryKey(q), q]));
           items.forEach((entry: any, idx: number) => {
-            const queryKey = entry?.query || cleanQueries[idx] || "";
+            const rawEntryQuery = typeof entry?.query === "string" ? entry.query : "";
+            const queryKey =
+              (rawEntryQuery && resultsMap.has(rawEntryQuery) ? rawEntryQuery : "") ||
+              (rawEntryQuery ? cleanQueryByNorm.get(normQueryKey(rawEntryQuery)) || "" : "") ||
+              cleanQueries[idx] ||
+              "";
+            if (!queryKey) return;
             // Unpack from entry.result.organic
             const organic = entry?.result?.organic || [];
             const normalized = organic

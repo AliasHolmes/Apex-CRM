@@ -429,11 +429,11 @@ export function finalizeHarnessSessionRecord(
   const totalDurationMs = Math.max(0, Date.now() - ctx.startedAt);
   const derivedStatus =
     options.status ||
-    (ctx.persistedIds.length >= ctx.requestedLimit
+    (ctx.persistedIds.length >= ctx.requestedLimit && ctx.requestedLimit > 0
       ? "success"
       : ctx.persistedIds.length > 0
         ? "partial_success"
-        : "success");
+        : "error");
 
   const statsPayload = {
     requested: ctx.requestedLimit,

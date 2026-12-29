@@ -200,7 +200,11 @@ export function extractPostSnippets(results: BrightDataSearchResult[]): { snippe
 
   for (const item of postResults.slice(0, 5)) {
     const title = (item.title || '').replace(/\s*[-|]\s*linkedin.*$/i, '').trim();
-    const content = (item.content || '').trim();
+    // Strip benign trailing auth/footer prompts from valid LinkedIn post snippets
+    // (common on Bing fallback results) before checking pure boilerplate markers.
+    const content = (item.content || '')
+      .replace(/\s*(?:Sign in to see more|Skip to main content).*$/i, '')
+      .trim();
     if (isSerpBoilerplate(title) || isSerpBoilerplate(content)) continue;
     if (content || title) {
       survivingResults.push(item);

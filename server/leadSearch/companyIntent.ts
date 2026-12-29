@@ -115,6 +115,28 @@ const hostnameFor = (url: string) => {
 
 const isPublicDomain = (hostname: string) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(hostname);
 
+const NON_COMPANY_PATH_REGEX =
+  /\/(?:register|login|log-in|signin|sign-in|signup|sign-up|auth|oauth|sso|account|profiles?|listings?|directory)(?:\/|\?|#|$)|\/agency\/[^/?#]+-\d+(?:\/|\?|#|$)/i;
+
+const DIRECTORY_COMPANY_PATH_REGEX = /^\/company\/[^/?#]+/i;
+
+function isNonCompanyPagePath(url: string, companyHostMatch: boolean): boolean {
+  try {
+    const parsed = new URL(url.startsWith('http') ? url : `https://${url}`);
+    const p = parsed.pathname || '/';
+    if (NON_COMPANY_PATH_REGEX.test(p)) return true;
+    if (!companyHostMatch && DIRECTORY_COMPANY_PATH_REGEX.test(p)) return true;
+    // Reject deep multi-segment third-party pages when the host itself does not match the company.
+    if (!companyHostMatch) {
+      const segs = p.split('/').filter(Boolean);
+      if (segs.length >= 2) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const isBlockedUrl = (url: string) => {
   const host = hostnameFor(url);
   return !isPublicDomain(host) || isDomainOrSubdomainBlocked(host, ALL_OBSERVATION_BLOCKED_DOMAINS);
@@ -135,6 +157,7 @@ const companyMatchScore = (companyName: string, result: SearchResult) => {
   const title = (result.title || '').toLowerCase();
   const text = `${host} ${title} ${result.content || ''}`.toLowerCase();
   const hostMatches = tokens.filter(token => host.includes(token));
+  if (isNonCompanyPagePath(result.url, hostMatches.length > 0)) return 0;
 
   // Relax mandatory host match when page title strongly matches company name
   const titleMatches = tokens.filter(token => title.includes(token));

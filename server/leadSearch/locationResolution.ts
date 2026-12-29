@@ -24,7 +24,6 @@ function cleanPlaceQuote(raw: string): string {
     .replace(/^location:\s*/i, "")
     .replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{4}\s*(?:[-\u2013\u2014]|\bto\b)\s*(?:present|\w+\.?\s+\d{4})/gi, "")
     .replace(/\b\d[\d,]*\+?\s*(?:followers?|connections?)\b/gi, "")
-    .replace(/\s*\b(?:US|AU|GB|UK|CA|DE|FR|NL|IE|NZ|SG|IN)\s*$/i, (m) => m)
     .replace(/^[\s\-|,.;:]+|[\s\-|,.;:]+$/g, "")
     .replace(/\s+/g, " ")
     .trim();

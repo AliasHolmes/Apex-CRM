@@ -27,6 +27,8 @@ import {
 import { scheduleAdaptiveRetrievalTasks } from "../server/leadSearch/adaptiveScheduler.js";
 import { estimateLLMCostUsd } from "../server/leadSearch/telemetry.js";
 import { validateEngineConfig } from "../server/configValidation.js";
+import { findCompanyWebsite } from "../server/leadSearch/companyIntent.js";
+import { extractPostSnippets } from "../server/leadSearch/linkedinPostIntent.js";
 
 test("Step 1: accountKey blocks guessed domains, flags fake synthesized slugs, keeps real *com.com", () => {
   const guessed = resolveCanonicalAccountKey({
@@ -198,6 +200,29 @@ test("Step 2: titleResolution replaces slogan titles and blocks cross-company st
     evidence: [{ id: "e1", text: "[LINKEDIN] Shahram B - Founder at PMGAGENCY" }],
   });
   assert.equal(crossCompany, null);
+
+  // Non-company geo/placeholder after "at" must NOT false-reject
+  const locationAt = resolveTitleFromQualification({
+    lead: {
+      fullName: "Pat Lee",
+      currentTitle: "",
+      currentCompany: "Apex Systems",
+    },
+    qualification: {
+      requirements: [
+        {
+          requirementId: "person_role-1",
+          status: "pass",
+          evidenceId: "e1",
+          evidenceQuote: "Pat Lee - Founder at San Francisco",
+        },
+      ],
+      reason: "Founder",
+    } as any,
+    evidence: [{ id: "e1", text: "[LINKEDIN] Pat Lee - Founder at San Francisco" }],
+  });
+  assert.ok(locationAt);
+  assert.match(locationAt.title, /founder/i);
 });
 
 test("Step 2: titleTriage flags software developer/product engineer as IC, advisor as ambiguous, keeps founder override", () => {
@@ -375,4 +400,34 @@ test("Step 3D: telemetry prices gemini-4-helium at $0.00 and configValidation wa
     if (prevCap === undefined) delete process.env.TAVILY_MONTHLY_CREDIT_BUDGET;
     else process.env.TAVILY_MONTHLY_CREDIT_BUDGET = prevCap;
   }
+});
+
+test("Telemetry audit fixes: reject auth/directory URLs, strip Bing footer, block media flywheel", async () => {
+  const site = await findCompanyWebsite({
+    companyName: "Zylo",
+    brightDataSearch: async () => [
+      { title: "Zylo Register", url: "https://zylo-task.com/register", content: "Create an account" },
+      { title: "Zylo", url: "https://welcome.ai/company/zylo", content: "Directory listing" },
+      { title: "Dream Life Care", url: "https://www.aplaceformom.com/agency/dream-life-care-1234", content: "Agency" },
+      { title: "Zylo Official", url: "https://zylo.io/", content: "SaaS management platform" },
+    ],
+  });
+  assert.equal(site, "https://zylo.io/");
+
+  const { snippets } = extractPostSnippets([
+    {
+      title: "Matt Jones | LinkedIn",
+      url: "https://www.linkedin.com/posts/matt-jones_ai-automation-activity-123",
+      content: "We are hiring a Python engineer for our AI automation agency. Sign in to see more",
+      sourceProvider: "brightdata_search",
+      sourceEngine: "bing",
+    },
+  ]);
+  assert.equal(snippets.length, 1);
+  assert.ok(snippets[0].includes("hiring a Python engineer"));
+  assert.ok(!snippets[0].includes("Sign in to see more"));
+
+  assert.equal(isValidFlywheelCompany("Nebor Blog"), false);
+  assert.equal(isValidFlywheelCompany("AI Weekly Podcast"), false);
+  assert.equal(isValidFlywheelCompany("Best of AI Newsletter"), false);
 });

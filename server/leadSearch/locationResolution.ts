@@ -18,7 +18,29 @@ export type LocationResolutionResult = {
 const SERVICE_AREA_RE =
   /\b(?:clients?\s+in|serving|helping|working\s+with|across|worldwide|remote\s+for|target(?:ing)?)\b/i;
 
-function cleanPlaceQuote(raw: string): string {
+const ROLE_PREFIX_RE =
+  /^(?:(?:ai\s+automation|automation|ai|digital|marketing|growth|sales|revenue|product|technical|fractional|independent|senior|lead)\s+)*(?:strategist|specialist|consultant|developer|architect|engineer|founder|co-?founder|owner|ceo|cto|coo|cmo|cfo|cro|director|president|partner|manager|advisor|adviser|lead|practitioner|agency)\b[\s\-|,.;:]*/i;
+
+const NON_LOCATION_WORD_RE =
+  /\b(?:founder|ceo|director|owner|engineer|manager|agency|consulting|strategist|specialist|consultant|developer|architect|ai\s+automation)\b/i;
+
+function stripCompanyAndRolePrefix(raw: string, currentCompany?: string): string {
+  let s = raw.trim();
+  const comp = String(currentCompany || "").trim();
+  if (comp && comp.length >= 2) {
+    const escaped = comp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    s = s.replace(new RegExp(`^${escaped}\\b[\\s\\-|,.;:]*`, "i"), "").trim();
+  }
+  // Strip repeated leading role/title phrases ("AI Automation Strategist United Kingdom" -> "United Kingdom")
+  for (let i = 0; i < 3; i++) {
+    const next = s.replace(ROLE_PREFIX_RE, "").trim();
+    if (next === s || !next) break;
+    s = next;
+  }
+  return s;
+}
+
+function cleanPlaceQuote(raw: string, currentCompany?: string): string {
   let s = String(raw || "")
     .replace(/\r?\n/g, " ")
     .replace(/^location:\s*/i, "")
@@ -29,9 +51,12 @@ function cleanPlaceQuote(raw: string): string {
     .trim();
   // Strip trailing redundant 2-letter ISO code after full country name ("Australia, AU" -> "Australia")
   s = s.replace(/(United States|United Kingdom|Australia|Canada|Germany|France|Netherlands|Ireland|New Zealand|India|Singapore),\s*(?:US|UK|GB|AU|CA|DE|FR|NL|IE|NZ|IN|SG)$/i, "$1").trim();
+  if (SERVICE_AREA_RE.test(s)) return "";
+  s = stripCompanyAndRolePrefix(s, currentCompany);
+  s = s.replace(/^[\s\-|,.;:]+|[\s\-|,.;:]+$/g, "").trim();
   if (s.length < 2 || s.length > 80) return "";
   if (SERVICE_AREA_RE.test(s)) return "";
-  if (/\b(?:founder|ceo|director|owner|engineer|manager|agency|consulting)\b/i.test(s)) return "";
+  if (NON_LOCATION_WORD_RE.test(s)) return "";
   if (!/[a-zA-Z]{2,}/.test(s)) return "";
   return s;
 }
@@ -46,6 +71,8 @@ export function resolveLocationFromQualification(input: {
   const existingLoc = String(lead.location || lead.profile?.location || "").trim();
   if (existingLoc) return null;
 
+  const currentCompany = String(lead.currentCompany || lead.company || lead.profile?.currentCompany || "").trim();
+
   // Tier 1: personal location quote from e1 (never e_company_attr)
   const reqs = Array.isArray(qualification?.requirements) ? qualification!.requirements : [];
   for (const r of reqs as any[]) {
@@ -54,7 +81,7 @@ export function resolveLocationFromQualification(input: {
     const isLoc = scope === "person_location" || reqId.startsWith("person_location") || reqId.startsWith("req_location");
     if (!isLoc || r?.status !== "pass") continue;
     if (r?.evidenceId === "e_company_attr") continue;
-    const cleaned = cleanPlaceQuote(String(r?.evidenceQuote || ""));
+    const cleaned = cleanPlaceQuote(String(r?.evidenceQuote || ""), currentCompany);
     if (cleaned) {
       return { location: cleaned, provenance: "inferred_from_qualification" };
     }

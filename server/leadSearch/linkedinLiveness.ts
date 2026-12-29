@@ -97,10 +97,12 @@ export async function probeLinkedInUrlLiveness(
 }
 
 export function isLinkedInLivenessCheckEnabled(): boolean {
-  const raw = String(process.env.LINKEDIN_LIVENESS_CHECK_ENABLED ?? "true")
+  // Default OFF: LinkedIn blocks unauthenticated HEAD/GET probes with HTTP 999
+  // (confirmed 20/20 unknown on both d7253676 and a3a53bd6). Opt in explicitly.
+  const raw = String(process.env.LINKEDIN_LIVENESS_CHECK_ENABLED ?? "false")
     .trim()
     .toLowerCase();
-  return raw !== "false" && raw !== "0" && raw !== "off";
+  return raw === "true" || raw === "1" || raw === "on";
 }
 
 /**

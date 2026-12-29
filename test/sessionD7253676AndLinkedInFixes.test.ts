@@ -468,3 +468,70 @@ test("Phase 4 wall-clock abort retains partial results instead of throwing Abort
   });
   assert.equal(policyFiltered, null);
 });
+
+test("a3a53bd6 follow-up fixes: location prefix stripping, slogan e1 phrase, bare tool title", () => {
+  // Company prefix & role prefix stripped from Tier 1 location
+  assert.deepEqual(
+    resolveLocationFromQualification({
+      lead: { fullName: "Steve Dunn", currentCompany: "StreamlineBuddy" },
+      qualification: {
+        requirements: [
+          {
+            requirementId: "person_location-1",
+            scope: "person_location",
+            status: "pass",
+            evidenceId: "e1",
+            evidenceQuote: "StreamlineBuddy Nottingham, England, United Kingdom",
+          },
+        ],
+      } as any,
+    }),
+    { location: "Nottingham, England, United Kingdom", provenance: "inferred_from_qualification" },
+  );
+
+  assert.deepEqual(
+    resolveLocationFromQualification({
+      lead: { fullName: "Corey Duffy", currentCompany: "Zapnetic AI" },
+      qualification: {
+        requirements: [
+          {
+            requirementId: "person_location-1",
+            scope: "person_location",
+            status: "pass",
+            evidenceId: "e1",
+            evidenceQuote: "AI Automation Strategist United Kingdom",
+          },
+        ],
+      } as any,
+    }),
+    { location: "United Kingdom", provenance: "inferred_from_qualification" },
+  );
+
+  // Slogan title resolved even when e1 quote contains capitalized non-name words ("Client Success")
+  const sloganWithCapWords = resolveTitleFromQualification({
+    lead: {
+      fullName: "Steve Dunn",
+      currentTitle: "We help SMEs scale fast, with AI personalised Outreach",
+      currentCompany: "StreamlineBuddy",
+    },
+    qualification: {
+      requirements: [
+        {
+          requirementId: "person_role-1",
+          status: "pass",
+          evidenceId: "e1",
+          evidenceQuote: "Co-Founder & Client Success Lead",
+        },
+      ],
+      reason: "Co-Founder",
+    } as any,
+    evidence: [{ id: "e1", text: "[LINKEDIN] Steve Dunn | Co-Founder & Client Success Lead" }],
+  });
+  assert.ok(sloganWithCapWords);
+  assert.match(sloganWithCapWords.title, /co-founder/i);
+
+  // Bare tool/skill titles are rejected as non-decision-maker IC
+  assert.equal(classifyTitle("Python").isIC, true);
+  assert.equal(classifyTitle("n8n").isIC, true);
+  assert.equal(classifyTitle("Founder | Python").isExecutive, true);
+});

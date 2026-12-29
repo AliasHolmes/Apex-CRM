@@ -41,6 +41,13 @@ export function mapCandidateToPersistedLead(
   const leadId = p.id || fallbackId || `lead-${crypto.randomUUID()}`;
   p.id = leadId;
 
+  // Collapse duplicated trailing "@ Company @ Company" suffixes in extracted titles.
+  if (typeof p.currentTitle === 'string' && p.currentTitle.includes('@')) {
+    p.currentTitle = p.currentTitle
+      .replace(/(\s*@\s*[^@|]{2,60})\s*\1\s*$/i, '$1')
+      .trim();
+  }
+
   const rawTitle = String(p.currentTitle || p.title || '').trim();
   const fullName = String(p.fullName || '').trim().toLowerCase();
   if (!rawTitle || rawTitle.toLowerCase() === fullName) {

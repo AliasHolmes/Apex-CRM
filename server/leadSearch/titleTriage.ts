@@ -8,6 +8,9 @@
  * Single source of truth across judgeStage, verification, finalistJudge, verifyStage, and enrichStage.
  */
 
+export const BARE_TOOL_SKILL_TITLE_REGEX =
+  /^(?:python|javascript|typescript|java|go|golang|rust|sql|n8n|zapier|make(?:\.com)?|hubspot|salesforce|openai|chatgpt|langchain|langgraph|supabase|airtable|notion|clay|apollo|instantly|smartlead|shopify|klaviyo|react|next\.?js|node\.?js|aws|gcp|azure|docker|kubernetes|ai|ml|llm|automation|seo|ppc)$/i;
+
 export const COMMON_IC_ROLE_PATTERNS =
   'intern|student|trainee|apprentice|volunteer|assistant|coordinator|associate|representative|' +
   'recruiter|talent acquisition|sourcer|staffing|sdr|bdr|sales development|account executive|' +
@@ -82,6 +85,11 @@ export function classifyTitle(
   }
 
   if (STUDENT_INTERN_ROLE_REGEX.test(cleanTitle)) {
+    return { isIC: true, isExecutive: false, confidence: 1 };
+  }
+
+  // Bare single tool/skill names (e.g. title: "Python" or "n8n") are not decision-maker roles.
+  if (BARE_TOOL_SKILL_TITLE_REGEX.test(cleanTitle)) {
     return { isIC: true, isExecutive: false, confidence: 1 };
   }
 

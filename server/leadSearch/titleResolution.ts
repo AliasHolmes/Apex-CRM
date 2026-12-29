@@ -120,11 +120,14 @@ export function resolveTitleFromQualification(
       return null;
     }
 
-    // Guard: team page quote explicitly naming another person
-    // If quote mentions "X is founder" where X is a different two-word name
-    const otherNameMatch = quote.match(/\b([A-Z][a-z]+ [A-Z][a-z]+)\b/);
-    if (otherNameMatch && !hasNameInQuote) {
-      const mentioned = otherNameMatch[1].toLowerCase();
+    // Guard: team page quote explicitly naming another person ("Jane Doe is founder").
+    // Do NOT reject capitalized role phrases inside the candidate's own profile block
+    // (e.g. "Client Success Lead" or "AI Agents").
+    const otherPersonAssertion = quote.match(
+      /\b([A-Z][a-z]+ [A-Z][a-z]+)\s+(?:is|was|,|-)\s+(?:the\s+)?(?:founder|co-?founder|ceo|owner|director|partner)\b/i,
+    );
+    if (otherPersonAssertion && !hasNameInQuote) {
+      const mentioned = otherPersonAssertion[1].toLowerCase();
       if (mentioned !== fullName) {
         return null;
       }

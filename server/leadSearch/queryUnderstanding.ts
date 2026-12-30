@@ -59,6 +59,7 @@ export function resolveGeo(brief: unknown): GeoResolution {
     const spanEnd = m.index + m[0].length;
     if (matchedSpans.some(([s, e]) => spanStart >= s && spanEnd <= e)) continue;
     if (key === 'british' && /\bbritish\s+columbia\b/i.test(text)) continue;
+    if (key === 'wales' && /\bnew\s+south\s+$/i.test(text.slice(0, spanStart))) continue;
     if (key === 'georgia' && !/\b(?:country\s+of\s+georgia|tbilisi|georgia\s*,?\s*ge)\b/i.test(text)) continue;
     if (key.length <= 2) {
       const upperHit = new RegExp(`\\b${escaped.toUpperCase()}\\b`).test(raw);

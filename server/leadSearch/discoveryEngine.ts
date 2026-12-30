@@ -2219,7 +2219,7 @@ export async function executeDiscoverySession(
                 const replenishCacheKey = buildRetrievalCacheKey("tavily", execReplenishQuery, {
                   maxResults: 15,
                   searchDepth: "basic",
-                  includeDomains: ["linkedin.com"],
+                  includeDomains: ["linkedin.com/in"],
                   ...(tavilyCountry ? { country: tavilyCountry } : {}),
                 });
                 const cachedReplenish = getSearchCacheEntry(replenishCacheKey);
@@ -2232,7 +2232,7 @@ export async function executeDiscoverySession(
                   const replenishRes = await tavilySearch(execReplenishQuery, {
                     searchDepth: "basic",
                     maxResults: 15,
-                    includeDomains: ["linkedin.com"],
+                    includeDomains: ["linkedin.com/in"],
                     signal: sessionAbortController.signal,
                     ...(tavilyCountry ? { country: tavilyCountry } : {}),
                   });
@@ -2251,7 +2251,7 @@ export async function executeDiscoverySession(
                     const ablatedCacheKey = buildRetrievalCacheKey("tavily", execAblated, {
                       maxResults: 15,
                       searchDepth: "basic",
-                      includeDomains: ["linkedin.com"],
+                      includeDomains: ["linkedin.com/in"],
                       ...(tavilyCountry ? { country: tavilyCountry } : {}),
                     });
                     const cachedAblated = getSearchCacheEntry(ablatedCacheKey);
@@ -2262,7 +2262,7 @@ export async function executeDiscoverySession(
                       const ablatedRes = await tavilySearch(execAblated, {
                         searchDepth: "basic",
                         maxResults: 15,
-                        includeDomains: ["linkedin.com"],
+                        includeDomains: ["linkedin.com/in"],
                         signal: sessionAbortController.signal,
                         ...(tavilyCountry ? { country: tavilyCountry } : {}),
                       });

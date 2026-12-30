@@ -40,7 +40,7 @@ describe('free-tier prospect scout', () => {
     const spec = buildFallbackSearchSpec('dental clinics in Austin hiring and expanding');
     const tasks = buildRetrievalTasks(buildFallbackQueryPlan('dental clinics in Austin hiring and expanding', spec), spec);
 
-    assert.ok(tasks.some(task => task.lane === 'person' && task.tavily.includeDomains?.includes('linkedin.com')));
+    assert.ok(tasks.some(task => task.lane === 'person' && task.tavily.includeDomains?.includes('linkedin.com/in')));
     assert.ok(tasks.some(task => task.lane === 'account' && task.tavily.includeDomains?.includes('linkedin.com')));
     assert.ok(tasks.some(task => task.lane === 'signal' && task.tavily.includeDomains === undefined));
     assert.ok(tasks.every(task => task.tavily.topic === 'general'));

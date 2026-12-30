@@ -2,11 +2,12 @@ import { Type } from "../services/llm.js";
 import {
   ALL_KNOWN_METROS,
   AMBIGUOUS_METRO_NAMES,
+  COUNTRY_TO_METROS,
   isAgencyContract,
   type ProspectContract,
   type ProspectRequirement,
 } from "./prospectContract.js";
-import { resolveCountryCode } from "./geo.js";
+import { canonicalCountryLabel, resolveCountryCode } from "./geo.js";
 import type { PastUserDecision } from "../db.js";
 import { isFlagEnabled } from "./featureFlags.js";
 import {
@@ -1439,7 +1440,19 @@ export function checkStrictContradiction(
 
       // When the contract locks specific sub-national metro(s) (e.g. "New York"),
       // reject candidates explicitly located in a different unambiguous metro.
-      const specificPlaces = acceptable.filter((t) => !resolveCountryCode(t));
+      // Read contract.identitySpec.locations (user's stated geos), NOT auto-expanded
+      // hub metros inside locReq.acceptableTerms, so country-wide briefs ("US, UK, or
+      // Australia") never falsely drop Dallas, Houston, Bristol, or Adelaide.
+      const explicitLocations = (contract.identitySpec?.locations || []).map((t) =>
+        t.toLowerCase(),
+      );
+      const metroLockTerms =
+        explicitLocations.length > 0
+          ? explicitLocations
+          : targetCountryCodes.size === 0
+            ? acceptable
+            : [];
+      const specificPlaces = metroLockTerms.filter((t) => !resolveCountryCode(t));
       const targetMetros = ALL_KNOWN_METROS.filter((m) => {
         const ml = m.toLowerCase();
         if (AMBIGUOUS_METRO_NAMES.has(ml)) return false;
@@ -1447,7 +1460,21 @@ export function checkStrictContradiction(
         const re = new RegExp(`\\b${esc}\\b`, "i");
         return specificPlaces.some((t) => re.test(t) || (ml === "new york" && /\bnyc\b/i.test(t)));
       });
-      if (targetMetros.length > 0 && !hasRemoteTag) {
+      const candidateLabel = candidateCountryCode
+        ? String(canonicalCountryLabel(candidateCountryCode) || "").toLowerCase()
+        : "";
+      const candidateCountryMetros = new Set(
+        (COUNTRY_TO_METROS[candidateLabel] || []).map((m) => m.toLowerCase()),
+      );
+      const targetLocksMetroInCandidateCountry = targetMetros.some((tm) =>
+        candidateCountryMetros.has(tm.toLowerCase()),
+      );
+      const candidateAllowedByWholeCountry = Boolean(
+        candidateCountryCode &&
+          !targetLocksMetroInCandidateCountry &&
+          metroLockTerms.some((t) => resolveCountryCode(t) === candidateCountryCode),
+      );
+      if (targetMetros.length > 0 && !candidateAllowedByWholeCountry && !hasRemoteTag) {
         const hasTargetSpecific = specificPlaces.some((term) => {
           const esc = term.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&");
           return new RegExp(`\\b${esc}\\b`, "i").test(rawLoc);

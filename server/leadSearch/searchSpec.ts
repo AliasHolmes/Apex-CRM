@@ -310,7 +310,11 @@ export const buildRetrievalTasks = (
       const country = derivedCountry || undefined;
       // Person/account lanes collect LinkedIn identity anchors. Signal lanes
       // search the open web and are retained only as company evidence.
-      const includeDomains = isSignal ? undefined : ["linkedin.com"];
+      const includeDomains = isSignal
+        ? undefined
+        : isPerson
+          ? ["linkedin.com/in"]
+          : ["linkedin.com"];
       const task: RetrievalTask = {
         id: `q-${index + 1}-${family}`,
         query: clean(item.query),

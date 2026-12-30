@@ -1077,7 +1077,7 @@ export async function executePlanStage(
  * share of the previous round made broader persona queries unproductive.
  */
 const NON_COMPANY_FLYWHEEL_REGEX =
-  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|directories|blog|blogs|news|magazine|podcasts?|guides?|forums?|newsletters?|reviews?|rankings?|top\s+\d+|best\s+of|partner\s+directory|solutions\s+partner|gtm\s+engineering|case\s+stud(?:y|ies)|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham)\b/i;
+  /\b(?:roles?|responsibilities|consulting\s+and|internal\s+roles?|services\s+and|job\s+descriptions?|job\s+boards?|careers?|hiring|apply|jobs|opportunit(?:y|ies)|internships?|requirements?|test\s+agency|dictionary|wikipedia|directory|directories|blog|blogs|news|magazine|podcasts?|guides?|forums?|newsletters?|reviews?|rankings?|top\s+\d+|best\s+of|partner\s+directory|solutions\s+partner|gtm\s+engineering|case\s+stud(?:y|ies)|revenuebase|built\s+in\s+[a-z]+|cambridge|ycombinator|harnham|meet\s+our|our\s+team|community|chapter|members?|association|federation|summit|conference|meetup|events?)\b/i;
 
 export function dedupeRepeatedQueryPhrases(query: string): string {
   const cleaned = String(query || "").replace(/\s+/g, " ").trim();
@@ -1119,6 +1119,16 @@ export function isValidFlywheelCompany(company: string): boolean {
   if (clean.length < 3 || clean.length > 50) return false;
   if (!/[a-zA-Z]/.test(clean)) return false;
   if (NON_COMPANY_FLYWHEEL_REGEX.test(clean)) return false;
+  // Reject tagline lists/sentences (e.g. "educate, identify, build.") while keeping legal suffixes.
+  if (clean.includes(",") && !/,\s*(?:inc|llc|ltd|corp|co|pty|plc|gmbh)\.?$/i.test(clean)) {
+    return false;
+  }
+  if (/[.!?]$/.test(clean) && !/\b(?:inc|llc|ltd|corp|co|pty|gmbh|plc)\.$/i.test(clean)) {
+    return false;
+  }
+  if (clean.split(/\s+/).length >= 3 && /^[a-z]/.test(clean)) {
+    return false;
+  }
   // Reject unspaced all-lowercase handles like "steadythreadmedia" or "fraxngtm"
   if (/^[a-z0-9]{11,}$/.test(clean)) return false;
   if (/^(?:founder|owner|ceo|director|consultant|manager|executive|engineer|lead|specialist)s?$/i.test(clean)) {

@@ -35,7 +35,13 @@ const { evaluatePrimaryAdmission } = await import(
 const {
   partitionCandidatesByStrictEvidence,
   triPartitionCandidatesByEvidence,
+  checkStrictContradiction,
 } = await import("../server/leadSearch/finalistJudge.js");
+const { resolveGeo } = await import("../server/leadSearch/queryUnderstanding.js");
+const { buildRetrievalTasks } = await import("../server/leadSearch/searchSpec.js");
+const { isValidFlywheelCompany } = await import(
+  "../server/leadSearch/stages/planStage.js"
+);
 const { mapCandidateToPersistedLead } = await import(
   "../server/leadSearch/leadMapping.js"
 );
@@ -546,4 +552,76 @@ test("queryAccountsForIcp excludes hq_country IS NULL on geo queries and include
   const globalRows = queryAccountsForIcp({ countries: [], limit: 50 });
   assert.ok(globalRows.some((r) => r.accountId === "org:geo_uk_co|global"));
   assert.ok(globalRows.some((r) => r.accountId === "org:null_hq_co|global"));
+});
+
+test("a95f7948 fixes: NSW resolves to Australia, country briefs allow Dallas/Houston, Tavily subpath, flywheel slogans blocked", () => {
+  // 1. New South Wales must resolve to Australia, not UK (Wales)
+  assert.equal(resolveGeo("Sydney, New South Wales, Australia").countryAnchor, "Australia");
+  assert.equal(resolveGeo("Cardiff, Wales, UK").countryAnchor, "UK");
+
+  // 2. Country-wide brief with auto-expanded metro hubs in acceptableTerms must NOT reject Dallas/Houston
+  const countryContract: any = {
+    brief: "Founders of AI automation agencies in the US, UK, or Australia",
+    identitySpec: { locations: ["US", "UK", "Australia"] },
+    requirements: [
+      {
+        id: "req_location",
+        scope: "person_location",
+        importance: "hard",
+        description: "US, UK, or Australia",
+        acceptableTerms: ["USA", "United States", "US", "UK", "Australia", "Austin", "San Francisco", "New York"],
+      },
+    ],
+  };
+  assert.equal(
+    checkStrictContradiction({ location: "Dallas-Fort Worth Metroplex" }, countryContract),
+    null,
+  );
+  assert.equal(
+    checkStrictContradiction({ location: "Greater Houston, United States" }, countryContract),
+    null,
+  );
+  assert.notEqual(
+    checkStrictContradiction({ location: "New Delhi, India" }, countryContract),
+    null,
+  );
+
+  // Explicit single-city brief still rejects conflicting unambiguous US metros
+  const cityContract: any = {
+    brief: "Founders of AI automation agencies in New York",
+    identitySpec: { locations: ["New York"] },
+    requirements: [
+      {
+        id: "req_location",
+        scope: "person_location",
+        importance: "hard",
+        description: "New York",
+        acceptableTerms: ["New York", "NYC"],
+      },
+    ],
+  };
+  assert.notEqual(
+    checkStrictContradiction({ location: "Dallas-Fort Worth Metroplex" }, cityContract),
+    null,
+  );
+
+  // 3. Tavily includeDomains targets linkedin.com/in for person lane, linkedin.com for account, undefined for signal
+  const tasks = buildRetrievalTasks(
+    [
+      { query: "Founder AI automation agency", lane: "person", family: "persona_title", priority: 1 },
+      { query: "AI automation agency", lane: "account", family: "company_type", priority: 2 },
+      { query: "AI automation hiring Python", lane: "signal", family: "pain_signal", priority: 3 },
+    ],
+    { mode: "person_first", requiresPerson: true } as any,
+  );
+  assert.deepEqual(tasks.find((t) => t.lane === "person")?.tavily?.includeDomains, ["linkedin.com/in"]);
+  assert.deepEqual(tasks.find((t) => t.lane === "account")?.tavily?.includeDomains, ["linkedin.com"]);
+  assert.equal(tasks.find((t) => t.lane === "signal")?.tavily?.includeDomains, undefined);
+
+  // 4. Reverse flywheel rejects community headings & tagline sentences, keeps real brands & legal suffixes
+  assert.equal(isValidFlywheelCompany("educate, identify, build."), false);
+  assert.equal(isValidFlywheelCompany("Meet Our AI Community"), false);
+  assert.equal(isValidFlywheelCompany("Workabl | AI Automation Agency"), true);
+  assert.equal(isValidFlywheelCompany("Acme, Inc."), true);
+  assert.equal(isValidFlywheelCompany("BEAM Automation"), true);
 });

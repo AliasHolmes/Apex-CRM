@@ -2808,7 +2808,14 @@ function normalizeTavilyDomain(value: string) {
   if (!raw) return "";
   try {
     const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
-    return parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    const path = parsed.pathname.toLowerCase().replace(/\/+$/, "");
+    // Preserve explicit LinkedIn profile subpath filter ("linkedin.com/in")
+    // while normalizing full profile URLs (e.g. "linkedin.com/in/example") to hostname.
+    if (host === "linkedin.com" && path === "/in") {
+      return "linkedin.com/in";
+    }
+    return host;
   } catch {
     return "";
   }
@@ -2959,6 +2966,14 @@ export async function tavilySearch(
       (options.excludeDomains || []).map(normalizeTavilyDomain).filter(Boolean),
     ),
   ).slice(0, 30);
+  // Per official Tavily docs, when restricting to a subpath like "linkedin.com/in",
+  // strip redundant Google site: prefixes so semantic ranking targets profiles cleanly.
+  const hasLinkedInProfileSubpath = includeDomains.some(
+    (d) => d === "linkedin.com/in" || d.endsWith(".linkedin.com/in"),
+  );
+  const effectiveQuery = hasLinkedInProfileSubpath
+    ? String(query || "").replace(/\bsite:linkedin\.com(?:\/in)?\/?\s*/gi, " ").replace(/\s+/g, " ").trim()
+    : query;
   const data = await executeWithKeyRotation(tavilyKeyPool, async (apiKey) => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30_000);
@@ -2976,14 +2991,16 @@ export async function tavilySearch(
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          query,
+          query: effectiveQuery,
           search_depth: searchDepth,
           max_results: maxResults,
           include_answer: false,
           include_raw_content: includeRawContent,
           include_usage: false,
           ...(chunksPerSource ? { chunks_per_source: chunksPerSource } : {}),
-          ...(includeDomains.length ? { include_domains: includeDomains } : {}),
+          ...(includeDomains.length
+            ? { include_domains: includeDomains, include_domains_mode: "restrict" }
+            : {}),
           ...(excludeDomains.length ? { exclude_domains: excludeDomains } : {}),
           ...(options.timeRange ? { time_range: options.timeRange } : {}),
           ...(topic === "news"

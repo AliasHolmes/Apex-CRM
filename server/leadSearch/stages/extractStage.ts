@@ -354,6 +354,21 @@ export function isCompanyProfileLead(
   const companyClean = resolvedComp.toLowerCase().replace(/[^a-z0-9]/g, "");
   const handleClean = handle.toLowerCase().replace(/[^a-z0-9]/g, "");
 
+  // Catch brand/company pages whose LinkedIn URL carries a trailing hex/numeric ID
+  // (e.g. fullName="Cosmic Sync Ai", company="Cosmic Sync AI Agency", handle="cosmic-sync-ai-8a0475383").
+  const fullName = String(lead.fullName || "").trim();
+  if (fullName && resolvedComp) {
+    const hasBrandToken = /\b(?:ai|agency|agencies|labs|solutions|digital|systems|studio|studios|media|consulting|group|inc|llc|ltd|corp|tech|automation)\b/i.test(fullName);
+    if (hasBrandToken) {
+      const nameWords = fullName.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 2);
+      const compWords = new Set(resolvedComp.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 2));
+      const shared = nameWords.filter((w) => compWords.has(w)).length;
+      if (nameWords.length >= 2 && shared >= 2 && shared >= nameWords.length - 1) {
+        return true;
+      }
+    }
+  }
+
   if (companyClean.length < 3 || handleClean !== companyClean) {
     return false;
   }
@@ -1647,6 +1662,30 @@ Evidence:
     }
     if (lead?.currentCompany) {
       lead.currentCompany = cleanCompanyNameFromUrlOrTitle(lead.currentCompany, lead.headline || lead.currentTitle);
+      // Cross-company binding: if currentTitle explicitly says "Co-founder at Botify AI Agency"
+      // and currentCompany shares zero tokens with it (e.g. past employer "Playtech"), prefer the title's firm.
+      const titleForCompany = String(lead.currentTitle || "").trim();
+      const titleAtMatch = titleForCompany.match(
+        /\b(?:co-?founder|founder|owner|ceo|managing\s+director|president)\s+(?:at|@|of)\s+([A-Z][A-Za-z0-9&.'-]*(?:\s+[A-Za-z0-9&.'-]+){0,4})/,
+      );
+      if (titleAtMatch?.[1]) {
+        const titleFirm = cleanCompanyNameFromUrlOrTitle(
+          titleAtMatch[1].replace(/\s*[-|,;].*$/, "").trim(),
+          titleForCompany,
+        );
+        if (titleFirm && titleFirm.length >= 3) {
+          const curToks = lead.currentCompany.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((t: string) => t.length >= 3 && !/^(?:the|inc|llc|ltd|pty|corp|group|company|agency|studio|ai)$/.test(t));
+          const tfLower = titleFirm.toLowerCase();
+          const hasOverlap = curToks.length > 0 && curToks.some((t: string) => tfLower.includes(t));
+          const isNonCompanyAt =
+            /^(?:stealth|stealth mode|remote|freelance|independent|self[- ]employed|san francisco|new york|los angeles|austin|chicago|boston|miami|seattle|denver|atlanta|dallas|houston|london|manchester|toronto|vancouver|sydney|melbourne|brisbane|berlin|munich|dublin|singapore|dubai|paris|amsterdam|united states|united kingdom|usa|uk|canada|australia|germany|india|europe)$/i.test(
+              titleFirm,
+            );
+          if (!hasOverlap && !isNonCompanyAt) {
+            lead.currentCompany = titleFirm;
+          }
+        }
+      }
       lead.company = lead.currentCompany;
       if (companyEqualsLocation(lead.currentCompany, lead.location)) {
         lead.currentCompany = "";

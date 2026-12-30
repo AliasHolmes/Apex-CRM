@@ -193,12 +193,19 @@ export async function executeEnrichStage(
     );
   };
 
-  // Pre-register every candidate's queryRun BEFORE onTargetsReady fires for the
-  // streaming judge seam; otherwise judgeStage falls back to [unattributed] and
-  // corrupts query_performance hard-fail attribution.
+  // Pre-register every candidate's queryRun AND stamp discoveryFamily/lane BEFORE
+  // onTargetsReady fires for the streaming judge seam; otherwise judgeStage falls back
+  // to [unattributed] and leadMapping stamps discoveryFamily="general".
   for (const row of postFilterLeads) {
-    if (row?.lead && row?.evidenceMeta?.queryRun && !leadQueryRuns.get(row.lead)) {
-      leadQueryRuns.set(row.lead, row.evidenceMeta.queryRun);
+    const qr = row?.evidenceMeta?.queryRun;
+    if (row?.lead && qr) {
+      if (!leadQueryRuns.get(row.lead)) leadQueryRuns.set(row.lead, qr);
+      if ((!row.lead.discoveryFamily || row.lead.discoveryFamily === "general") && qr.family) {
+        row.lead.discoveryFamily = qr.family;
+      }
+      if (!row.lead.discoveryLane && qr.lane) {
+        row.lead.discoveryLane = qr.lane;
+      }
     }
   }
 
@@ -1325,6 +1332,12 @@ export async function executeEnrichStage(
     if (queryRun) {
       queryRun.acceptedLeads++;
       leadQueryRuns.set(lead, queryRun);
+      if ((!lead.discoveryFamily || lead.discoveryFamily === "general") && queryRun.family) {
+        lead.discoveryFamily = queryRun.family;
+      }
+      if (!lead.discoveryLane && queryRun.lane) {
+        lead.discoveryLane = queryRun.lane;
+      }
     }
     addProfileKeys(lead, existingKeys);
     acceptedLeads.push(lead);

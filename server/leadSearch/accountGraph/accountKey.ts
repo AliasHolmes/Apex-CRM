@@ -43,6 +43,12 @@ const BLOCKED_DOMAIN_SET: ReadonlySet<string> = new Set([
   "harnham.com",
   "openai.com",
   "n8n.io",
+  "consultant.com",
+  "consulting.com",
+  "agency.com",
+  "founder.com",
+  "aiagents.com",
+  "automation.com",
 ]);
 
 const MULTI_PART_PUBLIC_SUFFIXES = new Set([
@@ -101,7 +107,7 @@ const CITY_NAME_SET: ReadonlySet<string> = new Set(
 );
 
 const BARE_ROLE_REGEX =
-  /^(?:founder|owner|ceo|cto|cmo|coo|cfo|cro|director|consultant|manager|executive|engineer|lead|specialist|freelancer|independent|self[- ]employed)s?$/i;
+  /^(?:(?:ai|automation|digital|marketing|growth|sales|business)\s+)*(?:founder|owner|ceo|cto|cmo|coo|cfo|cro|director|consultant|strategist|advisor|adviser|manager|executive|engineer|lead|specialist|freelancer|independent|self[- ]employed)s?$/i;
 
 export function extractRootDomain(rawUrlOrDomain?: string | null): string | null {
   const raw = String(rawUrlOrDomain || "").trim().toLowerCase();

@@ -665,6 +665,13 @@ export async function executePlanStage(
   }));
 
   // Step 5: Guarantee Round-1+ Account Graph seed slots (distinct from noisy scraped discoveredCompanies).
+  // Track attempted/dropped seed names on session state so near-duplicate drops never
+  // cause Rounds 5-8 to re-select and re-drop the same two companies (wasting 40% of slots).
+  const attemptedSeeds: Set<string> = input.isSpeculative
+    ? new Set<string>((state as any).attemptedSeededCompanies || [])
+    : ((state as any).attemptedSeededCompanies instanceof Set
+        ? (state as any).attemptedSeededCompanies
+        : ((state as any).attemptedSeededCompanies = new Set<string>()));
   const rawSeededCompanies: string[] = Array.isArray(input.seededCompanyNames)
     ? input.seededCompanyNames
     : Array.isArray((state as any).seededCompanyNames)
@@ -674,17 +681,44 @@ export async function executePlanStage(
   const unusedSeededCompanies = rawSeededCompanies.filter((name) => {
     const stripped = String(name || "").split("|")[0].trim();
     if (!isValidFlywheelCompany(stripped)) return false;
-    return !lowerGeneratedForSeeds.some((q) => q.includes(`"${stripped.toLowerCase()}"`));
+    const norm = stripped.toLowerCase();
+    if (attemptedSeeds.has(norm)) return false;
+    return !lowerGeneratedForSeeds.some((q) => q.includes(`"${norm}"`));
   });
   const seedSlots = unusedSeededCompanies.length > 0 ? Math.min(2, Math.floor(maxTasks / 4)) : 0;
   const seedQueryKeys = new Set<string>();
   if (seedSlots > 0) {
-    const seedItems = buildAccountFlywheelItems(unusedSeededCompanies, searchSpec, maxTasks, {
-      maxItems: seedSlots,
-      priority: 1,
-      category: "account_graph_seed",
-      seedAccountGuard: true,
-    });
+    // Pre-build candidates and skip any that are already seen/near-duplicate BEFORE trimming planItems.
+    const preHistorySigs: QuerySignature[] = (generatedQueries || []).map((q) =>
+      buildQuerySignature(q, { contract: config.contract }),
+    );
+    const seedItems: SearchQueryPlanItem[] = [];
+    for (const candidateName of unusedSeededCompanies) {
+      if (seedItems.length >= seedSlots) break;
+      const stripped = String(candidateName || "").split("|")[0].trim();
+      const norm = stripped.toLowerCase();
+      const built = buildAccountFlywheelItems([stripped], searchSpec, maxTasks, {
+        maxItems: 1,
+        priority: 1,
+        category: "account_graph_seed",
+        seedAccountGuard: true,
+      });
+      if (built.length === 0) {
+        attemptedSeeds.add(norm);
+        continue;
+      }
+      const sItem = built[0];
+      const execQ = toLinkedInSearchQuery(sItem);
+      const key = execQ.toLowerCase().trim();
+      const sig = buildQuerySignature(execQ, { contract: config.contract });
+      if (seenQueryTexts.has(key) || isNearDuplicateQuery(sig, preHistorySigs)) {
+        attemptedSeeds.add(norm);
+        continue;
+      }
+      attemptedSeeds.add(norm);
+      preHistorySigs.push(sig);
+      seedItems.push(sItem);
+    }
     if (seedItems.length > 0) {
       const trimTarget = Math.max(1, maxTasks - seedItems.length);
       if (planItems.length > trimTarget) {

@@ -20,10 +20,10 @@ import {
 } from "../server/services/linkedinEvidence.js";
 import { probeLinkedInUrlLiveness, annotateLeadsLinkedInLiveness } from "../server/leadSearch/linkedinLiveness.js";
 import { toLinkedInSearchQuery } from "../server/leadSearch/strategist.js";
-import {
-  isValidFlywheelCompany,
-  buildAccountFlywheelItems,
-} from "../server/leadSearch/stages/planStage.js";
+import { isValidFlywheelCompany, buildAccountFlywheelItems, executePlanStage } from "../server/leadSearch/stages/planStage.js";
+import { isCompanyProfileLead } from "../server/leadSearch/stages/extractStage.js";
+import { filterNonDecisionMakers } from "../server/leadSearch/stages/judgeStage.js";
+import { isBlockedAccountNameOrDomain } from "../server/leadSearch/accountGraph/accountKey.js";
 import { scheduleAdaptiveRetrievalTasks } from "../server/leadSearch/adaptiveScheduler.js";
 import { estimateLLMCostUsd } from "../server/leadSearch/telemetry.js";
 import { validateEngineConfig } from "../server/configValidation.js";
@@ -534,4 +534,181 @@ test("a3a53bd6 follow-up fixes: location prefix stripping, slogan e1 phrase, bar
   assert.equal(classifyTitle("Python").isIC, true);
   assert.equal(classifyTitle("n8n").isIC, true);
   assert.equal(classifyTitle("Founder | Python").isExecutive, true);
+});
+
+test("d623a9c3 follow-up fixes: no repeated seed loops, generic role/domain blocks, brand page & solo strategist gates", async () => {
+  // Generic domains & role names blocked from minting fake accounts
+  assert.equal(isBlockedAccountNameOrDomain("Consultant", "consultant.com"), true);
+  assert.equal(isBlockedAccountNameOrDomain("AI Automation Strategist", null), true);
+
+  // Brand/company page with numeric LinkedIn suffix rejected
+  assert.equal(
+    isCompanyProfileLead(
+      {
+        fullName: "Cosmic Sync Ai",
+        currentCompany: "Cosmic Sync AI Agency",
+        headline: "Founder at Cosmic Sync AI Agency",
+        contactDetails: { linkedinUrl: "https://www.linkedin.com/in/cosmic-sync-ai-8a0475383" },
+      },
+      "cosmic-sync-ai-8a0475383",
+      "Cosmic Sync AI Agency",
+    ),
+    true,
+  );
+
+  // Solo consultant/strategist dropped when brief explicitly excludes solo consultants
+  const triage = filterNonDecisionMakers(
+    [
+      {
+        candidateId: "c1",
+        lead: {
+          fullName: "Nicole Smith",
+          currentTitle: "AI Automation Strategist",
+          currentCompany: "AI Automation Strategist",
+        },
+        evidence: [],
+      },
+      {
+        candidateId: "c2",
+        lead: {
+          fullName: "Alasdair Bell",
+          currentTitle: "Founder / Consultant",
+          currentCompany: "Consultant",
+        },
+        evidence: [],
+      },
+      {
+        candidateId: "c3",
+        lead: {
+          fullName: "Craig Edwards",
+          currentTitle: "Managing Director",
+          currentCompany: "BEAM Automation",
+        },
+        evidence: [],
+      },
+    ],
+    {
+      brief: "Founders of AI automation agencies, exclude solo consultants",
+      requirements: [
+        {
+          id: "person_role-1",
+          scope: "person_role",
+          importance: "hard",
+          description: "Founder",
+          acceptableTerms: ["Founder"],
+        },
+      ],
+    } as any,
+  );
+  assert.deepEqual(
+    triage.admitted.map((c) => c.candidateId),
+    ["c3"],
+  );
+
+  // Seed slots never loop across rounds even if dropped as near-duplicates
+  const state: any = {
+    abortController: new AbortController(),
+    debugLogs: [],
+    seededCompanyNames: ["Dexro AI", "AIBC Solutions", "Third Agency"],
+    attemptedSeededCompanies: new Set<string>(["dexro ai", "aibc solutions"]),
+    queryRuns: [],
+  };
+  const planRes = await executePlanStage(
+    {
+      config: {
+        sessionId: "s-seed-test",
+        promptQuery: "Founders of AI automation agencies",
+        targetLimit: 20,
+        contract: {
+          brief: "Founders of AI automation agencies",
+          requirements: [
+            {
+              id: "person_role-1",
+              scope: "person_role",
+              importance: "hard",
+              description: "Founder",
+              acceptableTerms: ["Founder"],
+            },
+          ],
+          initialQueries: [
+            { query: "Founder AI automation agency USA", family: "identity_role_geo", lane: "person", priority: 10 },
+            { query: "Owner AI automation agency UK", family: "identity_role_geo", lane: "person", priority: 11 },
+            { query: "CEO AI automation agency Australia", family: "identity_role_geo", lane: "person", priority: 12 },
+            { query: "Co-Founder AI automation studio USA", family: "identity_role_geo", lane: "person", priority: 13 },
+          ],
+        },
+        capacity: { candidateBatchSize: 20 },
+      },
+      state,
+      ports: {},
+      logEvent: () => {},
+      recordTrace: () => {},
+    } as any,
+    {
+      round: 1,
+      remaining: 20,
+      generatedQueries: [],
+      seenQueryTexts: new Set<string>(),
+      searchSpec: { mode: "person_first", requiresPerson: true, person: { includeTitles: ["Founder"] } } as any,
+      discoveryProviderMode: "hybrid",
+      stats: { scout: {} },
+    },
+  );
+  const queries = planRes.roundPlans.map((p) => p.executableQuery);
+  assert.ok(!queries.some((q) => /dexro ai|aibc solutions/i.test(q)));
+  assert.ok(state.attemptedSeededCompanies.has("third agency"));
+  assert.ok(queries.some((q) => /third agency/i.test(q)));
+
+  // Second call: a seed that matches an already-seen query is marked attempted without trimming planItems
+  const state2: any = {
+    abortController: new AbortController(),
+    debugLogs: [],
+    seededCompanyNames: ["Fourth Agency"],
+    queryRuns: [],
+  };
+  const planRes2 = await executePlanStage(
+    {
+      config: {
+        sessionId: "s-seed-test-2",
+        promptQuery: "Founders of AI automation agencies",
+        targetLimit: 20,
+        contract: {
+          brief: "Founders of AI automation agencies",
+          requirements: [
+            {
+              id: "person_role-1",
+              scope: "person_role",
+              importance: "hard",
+              description: "Founder",
+              acceptableTerms: ["Founder"],
+            },
+          ],
+          initialQueries: [
+            { query: "Founder AI automation agency USA", family: "identity_role_geo", lane: "person", priority: 10 },
+            { query: "Owner AI automation agency UK", family: "identity_role_geo", lane: "person", priority: 11 },
+            { query: "CEO AI automation agency Australia", family: "identity_role_geo", lane: "person", priority: 12 },
+            { query: "Co-Founder AI automation studio USA", family: "identity_role_geo", lane: "person", priority: 13 },
+          ],
+        },
+        capacity: { candidateBatchSize: 20 },
+      },
+      state: state2,
+      ports: {},
+      logEvent: () => {},
+      recordTrace: () => {},
+    } as any,
+    {
+      round: 1,
+      remaining: 20,
+      generatedQueries: [],
+      seenQueryTexts: new Set<string>(['site:linkedin.com/in/ "fourth agency" "founder"']),
+      searchSpec: { mode: "person_first", requiresPerson: true, person: { includeTitles: ["Founder"] } } as any,
+      discoveryProviderMode: "hybrid",
+      stats: { scout: {} },
+    },
+  );
+  assert.ok(state2.attemptedSeededCompanies.has("fourth agency"));
+  assert.ok(!planRes2.roundPlans.some((p) => /fourth agency/i.test(p.executableQuery)));
+  assert.ok(planRes2.roundPlans.some((p) => /owner ai automation agency uk/i.test(p.executableQuery)));
+  assert.ok(planRes2.roundPlans.some((p) => /ceo ai automation agency australia/i.test(p.executableQuery)));
 });

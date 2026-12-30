@@ -467,17 +467,37 @@ export function filterNonDecisionMakers(
   const admitted: FinalistCandidate[] = [];
   const rejected: FinalistCandidate[] = [];
 
+  const excludesConsultants = /\bexclude\s+(?:solo\s+)?(?:consultants?|strategists?|freelancers?)\b/i.test(
+    String(contract?.brief || ""),
+  );
+
   for (const candidate of candidates) {
     const rawTitle = String(
       candidate.lead.currentTitle ||
         candidate.lead.title ||
         "",
     );
+    const rawCompany = String(
+      candidate.lead.currentCompany ||
+        candidate.lead.company ||
+        "",
+    ).trim();
     const headline = String(candidate.lead.headline || "");
     const title = rawTitle || headline;
     const classification = classifyTitle(title, contract);
     const studentSignal = hasStudentSignal(rawTitle, headline);
-    if (classification.isIC || studentSignal) {
+    const isSoloGenericConsultant =
+      excludesConsultants &&
+      (/^(?:(?:ai|automation|digital|marketing|growth|sales)\s+)*(?:consultants?|strategists?|freelancers?|independent|self[- ]employed)$/i.test(
+        rawCompany,
+      ) ||
+        (/^(?:(?:ai|automation|digital|marketing|growth|sales)\s+)*(?:consultants?|strategists?|freelancers?)$/i.test(
+          rawTitle.trim(),
+        ) &&
+          !/\b(?:agency|agencies|studio|studios|labs|solutions|group|inc|llc|ltd|corp|pty)\b/i.test(
+            rawCompany,
+          )));
+    if (classification.isIC || studentSignal || isSoloGenericConsultant) {
       rejected.push(candidate);
     } else {
       admitted.push(candidate);

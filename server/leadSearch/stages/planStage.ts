@@ -664,77 +664,6 @@ export async function executePlanStage(
     query: dedupeRepeatedQueryPhrases(item.query),
   }));
 
-  // Step 5: Guarantee Round-1+ Account Graph seed slots (distinct from noisy scraped discoveredCompanies).
-  // Track attempted/dropped seed names on session state so near-duplicate drops never
-  // cause Rounds 5-8 to re-select and re-drop the same two companies (wasting 40% of slots).
-  const attemptedSeeds: Set<string> = input.isSpeculative
-    ? new Set<string>((state as any).attemptedSeededCompanies || [])
-    : ((state as any).attemptedSeededCompanies instanceof Set
-        ? (state as any).attemptedSeededCompanies
-        : ((state as any).attemptedSeededCompanies = new Set<string>()));
-  const rawSeededCompanies: string[] = Array.isArray(input.seededCompanyNames)
-    ? input.seededCompanyNames
-    : Array.isArray((state as any).seededCompanyNames)
-      ? (state as any).seededCompanyNames
-      : [];
-  const lowerGeneratedForSeeds = (generatedQueries || []).map((q) => q.toLowerCase());
-  const unusedSeededCompanies = rawSeededCompanies.filter((name) => {
-    const stripped = String(name || "").split("|")[0].trim();
-    if (!isValidFlywheelCompany(stripped)) return false;
-    const norm = stripped.toLowerCase();
-    if (attemptedSeeds.has(norm)) return false;
-    return !lowerGeneratedForSeeds.some((q) => q.includes(`"${norm}"`));
-  });
-  const seedSlots = unusedSeededCompanies.length > 0 ? Math.min(2, Math.floor(maxTasks / 4)) : 0;
-  const seedQueryKeys = new Set<string>();
-  if (seedSlots > 0) {
-    // Pre-build candidates and skip any that are already seen/near-duplicate BEFORE trimming planItems.
-    const preHistorySigs: QuerySignature[] = (generatedQueries || []).map((q) =>
-      buildQuerySignature(q, { contract: config.contract }),
-    );
-    const seedItems: SearchQueryPlanItem[] = [];
-    for (const candidateName of unusedSeededCompanies) {
-      if (seedItems.length >= seedSlots) break;
-      const stripped = String(candidateName || "").split("|")[0].trim();
-      const norm = stripped.toLowerCase();
-      const built = buildAccountFlywheelItems([stripped], searchSpec, maxTasks, {
-        maxItems: 1,
-        priority: 1,
-        category: "account_graph_seed",
-        seedAccountGuard: true,
-      });
-      if (built.length === 0) {
-        attemptedSeeds.add(norm);
-        continue;
-      }
-      const sItem = built[0];
-      const execQ = toLinkedInSearchQuery(sItem);
-      const key = execQ.toLowerCase().trim();
-      const sig = buildQuerySignature(execQ, { contract: config.contract });
-      if (seenQueryTexts.has(key) || isNearDuplicateQuery(sig, preHistorySigs)) {
-        attemptedSeeds.add(norm);
-        continue;
-      }
-      attemptedSeeds.add(norm);
-      preHistorySigs.push(sig);
-      seedItems.push(sItem);
-    }
-    if (seedItems.length > 0) {
-      const trimTarget = Math.max(1, maxTasks - seedItems.length);
-      if (planItems.length > trimTarget) {
-        planItems = planItems.slice(0, trimTarget);
-      }
-      for (const sItem of seedItems) {
-        seedQueryKeys.add(sItem.query.toLowerCase().replace(/^site:linkedin\.com\/in\/\s*/i, "").trim());
-        seedQueryKeys.add(sItem.query.toLowerCase().trim());
-      }
-      planItems = [...seedItems, ...planItems];
-      logEvent(
-        `Round ${round}: reserved ${seedItems.length} Account Graph seed slot(s) (${seedItems.map((i) => i.query).join(" | ")}).`,
-      );
-    }
-  }
-
   // Reverse flywheel (ADR-0012): noisy scraped discoveredCompanies remain gated by crmSaturationDominates || round >= 2.
   const hasFlywheelCompanies =
     (discoveredCompanies && discoveredCompanies.length > 0) ||
@@ -758,15 +687,14 @@ export async function executePlanStage(
     }
   }
 
-  // Signal lane capping for person briefs:
-  // Historical telemetry shows tavily|signal (380/382 zero-accepted) and
-  // corroborate|signal (176/177 zero-accepted) burn credits without converting.
+  // Signal lane elimination for person briefs:
+  // Historical telemetry shows signal-lane queries (tavily, corroborate, AND brightdata)
+  // produced 0 directly attributable finalists across 118 runs / 163 units.
   // Check both requiresPerson and mode === "person_first" (session 13b9e069 had
-  // requiresPerson undefined while mode was "person_first", leaking 7 dead signal runs).
+  // requiresPerson undefined while mode was "person_first", leaking dead signal runs).
   const isPersonBrief =
     searchSpec?.requiresPerson === true || searchSpec?.mode === "person_first";
   if (isPersonBrief) {
-    let signalCount = 0;
     let reallocatedCount = 0;
     for (const item of planItems) {
       const isSignal =
@@ -776,31 +704,26 @@ export async function executePlanStage(
             item.family === "growth_signal" ||
             item.family === "tooling_signal"));
       if (isSignal) {
-        const prov = String(item.providerPreference || "tavily").toLowerCase();
-        const isZeroYieldProvider = prov === "tavily" || prov === "corroborate";
-        signalCount++;
-        if (isZeroYieldProvider || signalCount > 1) {
-          item.lane = "person";
-          if (item.intent === "find_buying_signal" || !item.intent) {
-            item.intent = "find_decision_makers";
-          }
-          // Rewrite signal wording into a person-lane query so we don't burn SERP calls on /jobs/ or /posts/.
-          const cleanedSignal = String(item.query || "")
-            .replace(/\b(?:jobs?|careers?|openings?|hiring)\b/gi, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          const roleTerm =
-            Array.isArray(searchSpec?.person?.includeTitles) && searchSpec.person.includeTitles[0]
-              ? String(searchSpec.person.includeTitles[0]).trim()
-              : "founder";
-          if (cleanedSignal) {
-            const hasRole = new RegExp(`\\b${roleTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(cleanedSignal);
-            item.query = hasRole ? cleanedSignal : `${roleTerm} ${cleanedSignal}`.trim();
-          } else {
-            item.query = roleTerm;
-          }
-          reallocatedCount++;
+        item.lane = "person";
+        if (item.intent === "find_buying_signal" || !item.intent) {
+          item.intent = "find_decision_makers";
         }
+        // Rewrite signal wording into a person-lane query so we don't burn SERP calls on /jobs/ or /posts/.
+        const cleanedSignal = String(item.query || "")
+          .replace(/\b(?:jobs?|careers?|openings?|hiring)\b/gi, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+        const roleTerm =
+          Array.isArray(searchSpec?.person?.includeTitles) && searchSpec.person.includeTitles[0]
+            ? String(searchSpec.person.includeTitles[0]).trim()
+            : "founder";
+        if (cleanedSignal) {
+          const hasRole = new RegExp(`\\b${roleTerm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(cleanedSignal);
+          item.query = hasRole ? cleanedSignal : `${roleTerm} ${cleanedSignal}`.trim();
+        } else {
+          item.query = roleTerm;
+        }
+        reallocatedCount++;
       }
     }
     if (reallocatedCount > 0) {
@@ -810,28 +733,16 @@ export async function executePlanStage(
     }
   }
 
-  const rawTasks = buildRetrievalTasks(planItems, searchSpec).map(t => {
-    const qNorm = String(t.query || "").toLowerCase().trim();
-    const qStripped = qNorm.replace(/^site:linkedin\.com\/in\/\s*/i, "").trim();
-    const isSeed = seedQueryKeys.size > 0 && (seedQueryKeys.has(qNorm) || seedQueryKeys.has(qStripped));
-    return {
-      ...t,
-      domainCluster: t.domainCluster || domainCluster,
-      centroid: centroidEnabled ? quantizeBriefToCentroid(config.contract || briefText) : undefined,
-      ...(isSeed ? { category: "account_graph_seed", seedAccountGuard: true, priority: 1 } : {}),
-    };
-  });
+  const rawTasks = buildRetrievalTasks(planItems, searchSpec).map(t => ({
+    ...t,
+    domainCluster: t.domainCluster || domainCluster,
+    centroid: centroidEnabled ? quantizeBriefToCentroid(config.contract || briefText) : undefined,
+  }));
 
   if (isPersonBrief) {
-    let signalTaskCount = 0;
     for (const task of rawTasks) {
       if (task.lane === "signal") {
-        const prov = String(task.providerPreference || "tavily").toLowerCase();
-        const isZeroYieldProvider = prov === "tavily" || prov === "corroborate";
-        signalTaskCount++;
-        if (isZeroYieldProvider || signalTaskCount > 1) {
-          task.lane = "person";
-        }
+        task.lane = "person";
       }
     }
   }
@@ -1224,7 +1135,6 @@ export function buildAccountFlywheelItems(
     maxItems?: number;
     priority?: number;
     category?: string;
-    seedAccountGuard?: boolean;
   },
 ): SearchQueryPlanItem[] {
   const titles =
@@ -1252,7 +1162,6 @@ export function buildAccountFlywheelItems(
       lane: isPersonRequired ? "person" : "account",
       priority: options?.priority ?? 60,
       ...(options?.category ? { category: options.category } : {}),
-      ...(options?.seedAccountGuard ? { seedAccountGuard: true } : {}),
     } as SearchQueryPlanItem);
   }
   return items;

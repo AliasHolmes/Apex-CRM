@@ -75,10 +75,21 @@ export function extractSocialProof(lead: Record<string, any> | null | undefined)
 
 /**
  * Ghost-profile signature: an explicitly zero follower count on a tiny
- * network. Unknown counts (null) never fail -- only measured zeros do.
+ * network, or an explicitly tiny connection count (< minConnectionsWhenFollowersUnknown)
+ * when follower count is absent. All-unknown counts (null, null) never fail.
  */
-export function isGhostProfile(proof: SocialProof, maxConnections = 50): boolean {
-  return proof.followers === 0 && (proof.connections ?? 0) < maxConnections && !proof.influencer;
+export function isGhostProfile(
+  proof: SocialProof,
+  maxConnections = 50,
+  minConnectionsWhenFollowersUnknown = 15,
+): boolean {
+  if (proof.influencer) return false;
+  if (proof.followers === 0 && (proof.connections ?? 0) < maxConnections) return true;
+  return (
+    proof.followers === null &&
+    proof.connections !== null &&
+    proof.connections < minConnectionsWhenFollowersUnknown
+  );
 }
 
 // NOTE: distinct from src/utils/leadDedupe.ts normalizeCompanyName (the canonical

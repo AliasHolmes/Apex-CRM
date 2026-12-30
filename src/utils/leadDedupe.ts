@@ -270,10 +270,89 @@ export const buildCanonicalIdentityKeys = (input: any): Set<string> => {
  * would have accepted. Those two helpers remain for in-session candidate sets and the server
  * pre-filter, where only a key set (not the stored leads) is available.
  */
+const GENERIC_DEDUPE_COMPANIES = new Set([
+  'org',
+  'unknown',
+  'n a',
+  'none',
+  'self employed',
+  'freelance',
+  'freelancer',
+  'independent',
+  'independent consultant',
+  'consultant',
+  'consulting',
+  'stealth',
+  'stealth startup',
+  'stealth ai startup',
+  'ai startup',
+  'ai automation agency',
+  'ai agency',
+  'ai automation',
+  'ai consulting',
+  'ai consultancy',
+  'ai solutions',
+  'ai studio',
+  'ai agentic systems',
+  'ai agents',
+  'agency',
+]);
+
+function stripLinkedInSlugVariantSuffix(slug: string): string {
+  let s = String(slug || '').toLowerCase().replace(/^linkedin:/, '').trim();
+  s = s.replace(/-[0-9a-f]*\d[0-9a-f]{4,}$/i, '');
+  s = s.replace(/-\d+$/i, '');
+  if (/^[a-z]{6,}\d{1,4}$/.test(s)) {
+    s = s.replace(/\d+$/, '');
+  }
+  s = s.replace(/-(?:aus|uk|us|ca|au|nz)$/i, '');
+  if (/^[a-z]{6,}(?:aus|uk|us|ca|au|nz)$/.test(s)) {
+    s = s.replace(/(?:aus|uk|us|ca|au|nz)$/, '');
+  }
+  return s;
+}
+
+/**
+ * Returns true when two differing canonical LinkedIn identities on the same
+ * `name_company:` key represent slug variants of the same person at a
+ * specific (non-generic) company. Rejects generic companies, single-initial
+ * names, and unrelated slugs (e.g. `jane-doe-one` vs `jane-doe-two`, or
+ * `spaceoinfocom` vs `rakesh-patel-0b8475b6`).
+ */
+export function isSamePersonSlugVariant(
+  nameRaw: unknown,
+  companyRaw: unknown,
+  linkedInIdentityA: string,
+  linkedInIdentityB: string,
+): boolean {
+  const company = normalizeCompanyName(String(companyRaw || ''));
+  if (!company || company.length < 3 || GENERIC_DEDUPE_COMPANIES.has(company)) {
+    return false;
+  }
+  const nameTokens = String(nameRaw || '')
+    .toLowerCase()
+    .replace(/[^a-z\s'-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && /^[a-z]/.test(t));
+  if (nameTokens.length < 2) return false;
+
+  const a = stripLinkedInSlugVariantSuffix(linkedInIdentityA);
+  const b = stripLinkedInSlugVariantSuffix(linkedInIdentityB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a.length >= 6 && b.length >= 6 && (a.startsWith(b) || b.startsWith(a))) {
+    return true;
+  }
+  return false;
+}
+
 export const hasDuplicateLead = (candidate: any, existingLeads: any[]): boolean => {
   const candidateKeys = buildCanonicalIdentityKeys(candidate);
   if (candidateKeys.size === 0) return false;
   const candidateLinkedIn = canonicalLinkedInIdentity(getLeadLinkedInUrl(candidate));
+  const candidateName = candidate?.profile?.fullName || candidate?.fullName;
+  const candidateCompany =
+    candidate?.profile?.currentCompany || candidate?.currentCompany || candidate?.company;
 
   for (const lead of existingLeads || []) {
     const leadKeys = buildCanonicalIdentityKeys(lead);
@@ -281,7 +360,12 @@ export const hasDuplicateLead = (candidate: any, existingLeads: any[]): boolean 
       if (!leadKeys.has(key)) continue;
       if (key.startsWith('name_company:')) {
         const leadLinkedIn = canonicalLinkedInIdentity(getLeadLinkedInUrl(lead));
-        if (candidateLinkedIn && leadLinkedIn && candidateLinkedIn !== leadLinkedIn) {
+        if (
+          candidateLinkedIn &&
+          leadLinkedIn &&
+          candidateLinkedIn !== leadLinkedIn &&
+          !isSamePersonSlugVariant(candidateName, candidateCompany, candidateLinkedIn, leadLinkedIn)
+        ) {
           continue;
         }
       }

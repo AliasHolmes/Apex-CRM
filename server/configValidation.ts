@@ -101,5 +101,18 @@ export function validateEngineConfig(): string[] {
     );
   }
 
+  for (const envName of [
+    "ACCOUNT_FIRST_ENGINE_ENABLED",
+    "ACCOUNT_HYBRID_FALLBACK_ENABLED",
+    "ACCOUNT_FIRST_ENGINE_MODE",
+    "ACCOUNT_GRAPH_SHADOW_ENABLED",
+  ]) {
+    if (process.env[envName] && process.env[envName]!.trim() !== "") {
+      warnings.push(
+        `${envName} is deprecated and ignored after collapsing to the unified Classic pipeline + entity cache.`,
+      );
+    }
+  }
+
   return warnings;
 }

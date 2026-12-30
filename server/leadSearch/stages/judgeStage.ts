@@ -157,17 +157,23 @@ export function evaluatePrimaryAdmission(
       if (isEnterpriseGroup && lead?.currentCompany) {
         continue;
       }
-      // Headline / title / company grace: If no member explicitly failed, but candidate's headline, title, or company contains acceptable terms of the defining requirement
+      // Headline / title / company grace: If no member explicitly failed, but candidate's headline, title, or non-generic company contains acceptable terms of the defining requirement
+      const GENERIC_SELF_LABEL_RE =
+        /^(?:(?:ai|automation|digital|marketing|growth|sales|b2b|outbound|agentic)\s+)*(?:agency|agencies|studio|studios|consulting|consultancy|solutions|systems|services|agents|org|consultant|strategist|freelancer)\.?$/i;
       const hasHeadlineProof = members.some((m: any) => {
         if (statusOf(m.id) === "fail") return false;
         const terms: string[] = (m.acceptableTerms || []).map((t: string) => String(t).toLowerCase().trim()).filter(Boolean);
         if (terms.length === 0) return false;
+        const safeCompany = (raw: unknown) => {
+          const s = String(raw || "").trim();
+          return s && !GENERIC_SELF_LABEL_RE.test(s) ? s : "";
+        };
         const candidateText = [
           lead?.headline,
           lead?.currentTitle,
           lead?.title,
-          lead?.currentCompany,
-          lead?.company,
+          safeCompany(lead?.currentCompany),
+          safeCompany(lead?.company),
         ].filter(Boolean).join(" ").toLowerCase();
 
         return terms.some((term: string) => {

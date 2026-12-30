@@ -19,6 +19,7 @@ import {
   normalizeDedupeValue,
   normalizeCompanyName,
   getLeadLinkedInUrl,
+  isSamePersonSlugVariant,
 } from "../src/utils/leadDedupe.js";
 
 // Captured BEFORE dotenv.config() so an explicitly-provided path (shell, CI, or a test
@@ -2692,8 +2693,13 @@ export function upsertLeadInExistingTransaction(
             canonicalLead?.profile?.contactDetails?.linkedinUrl || canonicalLead?.contactDetails?.linkedinUrl || canonicalLead?.linkedinUrl || canonicalLead?.sourceUrl || canonicalLead?.url
           );
           if (incomingLinkedIn && existingLinkedIn && incomingLinkedIn !== existingLinkedIn) {
-            keysOwnedByOtherPerson.add(identityKey);
-            continue; // Different people at the same company with the same name
+            const incomingName = lead?.profile?.fullName || lead?.fullName;
+            const incomingCompany =
+              lead?.profile?.currentCompany || lead?.currentCompany || lead?.company;
+            if (!isSamePersonSlugVariant(incomingName, incomingCompany, incomingLinkedIn, existingLinkedIn)) {
+              keysOwnedByOtherPerson.add(identityKey);
+              continue; // Different people at the same company with the same name
+            }
           }
         }
       }
@@ -3084,7 +3090,10 @@ const ENGINE_BOILERPLATE_NOTE_PREFIXES = [
 
 function isEngineBoilerplateNote(note: string): boolean {
   const lower = note.toLowerCase().trim();
-  return ENGINE_BOILERPLATE_NOTE_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  return (
+    ENGINE_BOILERPLATE_NOTE_PREFIXES.some((prefix) => lower.startsWith(prefix)) ||
+    /^discovered via (?:tavily|bright data|\S+) linkedin-indexed search\.?$/i.test(lower)
+  );
 }
 
 export function readPastUserDecisions(options: {
@@ -6542,7 +6551,7 @@ export function queryAccountsForIcp(params: {
     }
     const countryList = Array.from(expanded);
     if (countryList.length > 0) {
-      clauses.push(`(hq_country IS NULL OR UPPER(hq_country) IN (${countryList.map(() => "UPPER(?)").join(",")}))`);
+      clauses.push(`(UPPER(hq_country) IN (${countryList.map(() => "UPPER(?)").join(",")}))`);
       args.push(...countryList);
     }
   }

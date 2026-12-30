@@ -151,14 +151,14 @@ export function toLinkedInSearchQuery(
     if (
       item.excludeNonProfilePaths &&
       /^site:linkedin\.com\/in\//i.test(query) &&
-      !/\s-inurl:(?:posts|jobs|company)\b/i.test(query)
+      !/\s-inurl:(?:posts|jobs|company|pulse)\b/i.test(query)
     ) {
-      return `${query} -inurl:posts -inurl:jobs -inurl:company`;
+      return `${query} -inurl:posts -inurl:jobs -inurl:company -inurl:pulse`;
     }
     return query;
   }
   const base = `site:linkedin.com/in/ ${query}`;
-  return item.excludeNonProfilePaths ? `${base} -inurl:posts -inurl:jobs -inurl:company` : base;
+  return item.excludeNonProfilePaths ? `${base} -inurl:posts -inurl:jobs -inurl:company -inurl:pulse` : base;
 }
 
 import type { DatasetFilter, DatasetFilterLeaf } from '../services/brightdata.js';

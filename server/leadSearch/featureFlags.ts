@@ -74,24 +74,4 @@ export const isFlagEnabled = {
    * Default OFF (shadow mode) for safety; enable via LEAD_MARGINAL_YIELD_STOP_ENABLED=true.
    */
   marginalYieldStop: () => readFlag('LEAD_MARGINAL_YIELD_STOP_ENABLED', false),
-
-  /**
-   * Account-First Redesign Phase 1: shadow Fact-Card + IcpSpec evaluation (zero output change).
-   * Default OFF; enable via ACCOUNT_GRAPH_SHADOW_ENABLED=true.
-   */
-  accountGraphShadow: () => readFlag('ACCOUNT_GRAPH_SHADOW_ENABLED', false),
-
-  /**
-   * Account-First Redesign Phase 2: route discovery through SQL-first Account Graph engine.
-   * Default ON; disable via ACCOUNT_FIRST_ENGINE_ENABLED=false.
-   */
-  accountFirstEngine: () => readFlag('ACCOUNT_FIRST_ENGINE_ENABLED', true),
-
-  /**
-   * Hybrid Cascade Backstop: when Account-First returns fewer leads than targetLimit
-   * (or errors unexpectedly), cascade ONLY the remaining gap into the Classic pipeline
-   * and sync Classic winners back into the Account Graph.
-   * Default ON; disable via ACCOUNT_HYBRID_FALLBACK_ENABLED=false.
-   */
-  accountHybridFallback: () => readFlag('ACCOUNT_HYBRID_FALLBACK_ENABLED', true),
 };

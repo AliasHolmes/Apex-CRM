@@ -177,12 +177,14 @@ export type ProviderSummary = Record<
 >;
 
 export type CostSummary = {
+  /** Total estimated USD: searchCostUsd + llmEstimatedUsd. When OmniRoute local models report $0, this is search-only USD (see costBasis). */
   estimatedUsd: number;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
   reasoningTokens?: number;
   cachedTokens?: number;
+  /** estimatedUsd / returned leads. Search-only USD when costBasis === "search_only". */
   costPerAcceptedLead?: number;
   tokensPerAcceptedLead?: number;
   searchCredits?: {
@@ -193,6 +195,10 @@ export type CostSummary = {
     totalCredits?: number;
   };
   searchCostUsd?: number;
+  /** Estimated LLM token USD (0 for OmniRoute local models with no USD billing). */
+  llmEstimatedUsd?: number;
+  /** Distinguishes search-only USD totals (when llmEstimatedUsd === 0) from combined LLM+search totals. */
+  costBasis?: "search_only" | "llm_and_search";
 };
 
 export type TargetEffortStats = {
@@ -741,20 +747,27 @@ export class MiningTelemetryRecorder {
       totalCredits: tavilyCalls + brightdataCalls,
     };
     const searchCostUsd = Number(((tavilyCalls * 0.008) + (brightdataCalls * 0.0015)).toFixed(6));
+    const llmEstimatedUsd = Number((llm.estimatedCostUsd || 0).toFixed(6));
+    const totalEstimatedUsd = Number((llmEstimatedUsd + searchCostUsd).toFixed(6));
+    const costBasis: "search_only" | "llm_and_search" =
+      llmEstimatedUsd > 0 ? "llm_and_search" : "search_only";
 
     const costSummary: CostSummary = {
-      estimatedUsd: Number((llm.estimatedCostUsd + searchCostUsd).toFixed(6)),
+      // OmniRoute local models report $0 billing; check costBasis before reading estimatedUsd as all-in cost.
+      estimatedUsd: totalEstimatedUsd,
       inputTokens: llm.inputTokens,
       outputTokens: llm.outputTokens,
       totalTokens: llm.totalTokens,
       costPerAcceptedLead:
         returned > 0
-          ? Number(((llm.estimatedCostUsd + searchCostUsd) / returned).toFixed(6))
+          ? Number((totalEstimatedUsd / returned).toFixed(6))
           : undefined,
       tokensPerAcceptedLead:
         returned > 0 ? Math.round(llm.totalTokens / returned) : undefined,
       searchCredits,
       searchCostUsd,
+      llmEstimatedUsd,
+      costBasis,
     };
     const endedAt = this.endedAt;
     const startMs = Date.parse(this.startedAt);

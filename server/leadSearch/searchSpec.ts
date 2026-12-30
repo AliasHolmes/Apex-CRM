@@ -451,6 +451,12 @@ export const buildFallbackQueryPlan = (
     ? metroWithCountry(metros[1], countryAnchor)
     : (countryAnchor ? countryAnchor : '');
 
+  const isPersonMode = effectiveSpec.mode === "person_first";
+  const slot3Query = (metro1 ? `${cleanTopic} ${titles[2] || "CEO"} ${metro1}` : `${cleanTopic} ${titles[2] || "CEO"}`).trim();
+  const slot4Query = isPersonMode
+    ? `${cleanTopic} ${titles[0] || DEFAULT_DECISION_MAKER_ROLES[0]} ${signal}${geoSuffix}`.trim()
+    : `${cleanTopic} ${signal}${geoSuffix}`.trim();
+
   const plans: SearchQueryPlanItem[] = [
     {
       query: `${cleanTopic} ${titles[0] || DEFAULT_DECISION_MAKER_ROLES[0]}${geoSuffix}`.trim(),
@@ -473,22 +479,22 @@ export const buildFallbackQueryPlan = (
       searchDepth: "basic",
     },
     {
-      query: (metro1 ? `${cleanTopic} ${titles[2] || "CEO"} ${metro1}` : `${cleanTopic} ${titles[2] || "CEO"}`).trim(),
-      family: "company_type",
-      intent: "expand_surface_area",
-      expectedSignal: "Leadership evidence in tech metro",
+      query: slot3Query,
+      family: isPersonMode ? "local_market" : "company_type",
+      intent: isPersonMode ? "find_decision_makers" : "expand_surface_area",
+      expectedSignal: isPersonMode ? "Decision-maker profiles in second metro" : "Leadership evidence in tech metro",
       priority: 3,
-      lane: "account",
+      lane: isPersonMode ? "person" : "account",
       providerPreference: "brightdata",
       searchDepth: "basic",
     },
     {
-      query: `${cleanTopic} ${signal}${geoSuffix}`.trim(),
+      query: slot4Query,
       family: "growth_signal",
       intent: "find_buying_signal",
-      expectedSignal: "Recent public business signals",
+      expectedSignal: isPersonMode ? "Decision-maker profiles with buying signal" : "Recent public business signals",
       priority: 4,
-      lane: "signal",
+      lane: isPersonMode ? "person" : "signal",
       providerPreference: "brightdata",
       searchDepth: "basic",
     },
@@ -816,12 +822,12 @@ Historical family/provider yield: ${performanceStr}
 
 Rules:
 - Query syntax: 3 to 6 words. NEVER use boolean words (AND, OR, NOT), site:, or "LinkedIn". Quotes ONLY for multi-word phrases (e.g. "freight forwarder"). Negative keywords allowed (e.g. -recruiter).
-- Geographies & Titles: Rotate the title variants listed in the contract's person_role acceptable terms and use metro hubs sparingly (max 2 queries should include city names). Never let city names push out core technical or intent terms.
+- Geographies & Titles: Rotate the title variants listed in the contract's person_role acceptable terms. When a country or region with known metros is specified, prioritize 2-3 quoted role + vertical-synonym + unvisited metro queries (without pushing out core technical or intent terms). On open_global briefs with no geography, omit cities and countries completely.
 - Lanes & Intent Retention Rule:
   * When the brief or contract specifies explicit intent, tooling, or pain signals (e.g. a named tool, a hiring trigger, or a stated pain point): at least 2 of the 4 queries MUST combine identity/role terms with an intent or tooling qualifier (e.g. "<role> <tool>", "<role> <hiring trigger>").
   * NEVER generate 100% bare identity-only queries across all 4 tasks (e.g. do NOT output 4 generic queries like "<role> <city>").
-  * Use lane "person" for identity+intent queries, "account" for company exploration, or "signal" (for open_web_signal requirements e.g. hiring/tooling, use lane: "signal" and search open web). Use >=2 lanes when brief allows.
-- Providers: "tavily" (precision person), "brightdata" (volume Google SERP), "corroborate" (both). In hybrid mode, assign >=2 brightdata or corroborate tasks.
+  * For person briefs (requiresPerson / person_first), keep all 4 tasks in lane "person" (zero "signal" slots). For non-person briefs or explicit open_web_signal discovery, use "account" for company exploration or "signal" (use lane: "signal" and search open web) and use >=2 lanes when brief allows.
+- Providers: "tavily" (precision quoted-metro person queries), "brightdata" (volume Google SERP), "corroborate" (orthogonal synonym sweeps across both providers). Note: BRIGHTDATA_SEARCH_MODE=primary already runs both providers in Wave 1; in hybrid mode assign "tavily" to precision quoted-metro person queries and "corroborate" or "brightdata" to orthogonal synonym sweeps (>=2 brightdata or corroborate tasks).
 - Depth: Default to "basic". Never assume Pro-only datasets or browser automation.
 - History: Favor families that produced qualified/returned finalists; avoid duplicate-heavy or slow query patterns.
 

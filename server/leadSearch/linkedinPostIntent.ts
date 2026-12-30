@@ -191,8 +191,108 @@ export function isSerpBoilerplate(text: string): boolean {
   );
 }
 
-export function extractPostSnippets(results: BrightDataSearchResult[]): { snippets: string[]; postContext: string; firstUrl?: string } {
-  const postResults = (results || []).filter(item => isLinkedInPostUrl(item.url || ''));
+export function isPostAuthorMatch(
+  url: string,
+  title: string,
+  lead?: Record<string, any>,
+): boolean {
+  if (!lead || typeof lead !== 'object') return true;
+  const rawUrl = String(url || '').trim();
+  const leadUrl = String(
+    lead.contactDetails?.linkedinUrl ||
+      lead.sourceUrl ||
+      lead.profile?.contactDetails?.linkedinUrl ||
+      '',
+  ).trim();
+  const inHandle = (extractLinkedInUsername(leadUrl) || '').toLowerCase();
+  const stripHandleSuffix = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/-[0-9a-f]*\d[0-9a-f]{4,}$/i, '')
+      .replace(/-(?:\d+|aus|uk|us|ca|au|nz)$/i, '');
+  const compactHandle = (s: string) =>
+    stripHandleSuffix(s).replace(/[-_.]+/g, '');
+
+  const inBase = inHandle ? stripHandleSuffix(inHandle) : '';
+  const inCompact = inHandle ? compactHandle(inHandle) : '';
+
+  const companyRaw = String(
+    lead.currentCompany || lead.company || lead.profile?.currentCompany || '',
+  ).trim();
+  const companyCompact = companyRaw.toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+  const fullName = String(lead.fullName || lead.profile?.fullName || '').trim();
+  const nameTokens = fullName
+    .toLowerCase()
+    .replace(/[^a-z\s'-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  const postMatch = rawUrl.match(/linkedin\.com\/posts\/([^/?#\s]+)/i);
+  if (postMatch?.[1]) {
+    let decoded = postMatch[1];
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {}
+    const postAuthor = decoded.split('_')[0].split('-activity-')[0].toLowerCase();
+    const postBase = stripHandleSuffix(postAuthor);
+    const postCompact = compactHandle(postAuthor);
+
+    if (inHandle) {
+      if (postAuthor === inHandle) return true;
+      if (inCompact.length >= 4 && postCompact === inCompact) return true;
+      if (inBase.length >= 4 && postBase === inBase) return true;
+      return false;
+    }
+    if (companyCompact.length >= 4 && postCompact === companyCompact) {
+      return false;
+    }
+    if (nameTokens.length >= 2 && nameTokens.every((t) => postCompact.includes(t))) {
+      return true;
+    }
+    return false;
+  }
+
+  const recentMatch = rawUrl.match(/linkedin\.com\/in\/([^/?#\s]+)\/recent-activity/i);
+  if (recentMatch?.[1]) {
+    let slug = recentMatch[1];
+    try {
+      slug = decodeURIComponent(slug);
+    } catch {}
+    const slugLower = slug.toLowerCase();
+    const slugBase = stripHandleSuffix(slugLower);
+    const slugCompact = compactHandle(slugLower);
+    if (inHandle) {
+      return (
+        slugLower === inHandle ||
+        (inBase.length >= 4 && slugBase === inBase) ||
+        (inCompact.length >= 4 && slugCompact === inCompact)
+      );
+    }
+    return nameTokens.length >= 2 && nameTokens.every((t) => slugCompact.includes(t));
+  }
+
+  // /feed/update/ or /activity/ lack an author handle in the URL: require title prefix match
+  if (nameTokens.length < 2) return false;
+  const cleanTitle = String(title || '')
+    .replace(/\s*[-|]\s*linkedin.*$/i, '')
+    .trim();
+  const escapedName = fullName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(
+    `^${escapedName}(?:'s\\s+post|\\u2019s\\s+post|\\s+posted|\\s+on\\s+linkedin|\\s*[-|])`,
+    'i',
+  ).test(cleanTitle);
+}
+
+export function extractPostSnippets(
+  results: BrightDataSearchResult[],
+  lead?: Record<string, any>,
+): { snippets: string[]; postContext: string; firstUrl?: string } {
+  const postResults = (results || []).filter(
+    (item) =>
+      isLinkedInPostUrl(item.url || '') &&
+      isPostAuthorMatch(item.url || '', item.title || '', lead),
+  );
 
   const snippets: string[] = [];
   const contextParts: string[] = [];
@@ -564,7 +664,7 @@ export async function runLinkedInPostIntentEnrichment(
     return stats;
   }
 
-  const INTENT_FINGERPRINT = 'linkedin_post_v1';
+  const INTENT_FINGERPRINT = 'linkedin_post_v2';
 
   // Pre-warm postIntentEvidence from cache before annotating.
   // postIntentScore(lead) reads lead.postIntentEvidence; without this step it
@@ -754,7 +854,7 @@ export async function runLinkedInPostIntentEnrichment(
             }
           }
 
-          const { snippets, postContext, firstUrl } = extractPostSnippets(results);
+          const { snippets, postContext, firstUrl } = extractPostSnippets(results, lead);
 
           if (!snippets.length || postContext.length < 50) {
             stats.llmSkipped++;

@@ -1,17 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isFlagEnabled } from "../server/leadSearch/featureFlags.js";
 import {
   ensureAccountGraphSeeded,
-  extractExclusionKeysFromLeads,
-  getAccountFirstMode,
-  getSeedAccountsForBrief,
-  mergeHybridLeads,
-  shouldRunAccountFirst,
   syncClassicLeadsIntoAccountGraph,
 } from "../server/leadSearch/accountGraph/hybridCoordinator.js";
+import { mergeResumedTraceSummary } from "../server/leadSearch/discoveryEngine.js";
 import { buildDeterministicProspectContract } from "../server/leadSearch/prospectContract.js";
-import { executeAccountFirstDiscovery } from "../server/leadSearch/accountGraph/accountFirstEngine.js";
 import {
   getAccountByDomain,
   getAccountFacts,
@@ -19,7 +13,6 @@ import {
   queryAccountsForIcp,
   readMatchScoresByIcp,
   upsertAccount,
-  upsertAccountFacts,
   upsertLeadWithIdentity,
 } from "../server/db.js";
 import {
@@ -33,74 +26,122 @@ import {
   evaluatePersonAgainstIcp,
 } from "../server/leadSearch/accountGraph/icpSpec.js";
 
-test("hybrid engine flags default ON and remain individually overridable", () => {
-  const prevAf = process.env.ACCOUNT_FIRST_ENGINE_ENABLED;
-  const prevHy = process.env.ACCOUNT_HYBRID_FALLBACK_ENABLED;
-  try {
-    delete process.env.ACCOUNT_FIRST_ENGINE_ENABLED;
-    delete process.env.ACCOUNT_HYBRID_FALLBACK_ENABLED;
-    assert.equal(isFlagEnabled.accountFirstEngine(), true);
-    assert.equal(isFlagEnabled.accountHybridFallback(), true);
-    assert.equal(shouldRunAccountFirst({}), true);
-    assert.equal(shouldRunAccountFirst({ initialCheckpoint: { stage: "judge" } }), false);
-    assert.equal(shouldRunAccountFirst({ parentSessionId: "parent-1" }), false);
-    assert.equal(shouldRunAccountFirst({ skipAccountFirst: true }), false);
-
-    process.env.ACCOUNT_FIRST_ENGINE_ENABLED = "false";
-    assert.equal(isFlagEnabled.accountFirstEngine(), false);
-    assert.equal(shouldRunAccountFirst({}), false);
-    assert.equal(isFlagEnabled.accountHybridFallback(), true);
-
-    process.env.ACCOUNT_FIRST_ENGINE_ENABLED = "true";
-    process.env.ACCOUNT_HYBRID_FALLBACK_ENABLED = "false";
-    assert.equal(isFlagEnabled.accountFirstEngine(), true);
-    assert.equal(isFlagEnabled.accountHybridFallback(), false);
-  } finally {
-    if (prevAf === undefined) delete process.env.ACCOUNT_FIRST_ENGINE_ENABLED;
-    else process.env.ACCOUNT_FIRST_ENGINE_ENABLED = prevAf;
-    if (prevHy === undefined) delete process.env.ACCOUNT_HYBRID_FALLBACK_ENABLED;
-    else process.env.ACCOUNT_HYBRID_FALLBACK_ENABLED = prevHy;
-  }
-});
-
-test("extractExclusionKeysFromLeads and mergeHybridLeads dedupe accurately", () => {
-  const keys = extractExclusionKeysFromLeads([
-    {
-      id: "l1",
-      fullName: "John Smith",
-      profile: {
-        contactDetails: {
-          linkedinUrl: "https://www.linkedin.com/in/john-smith-agency/",
-          email: "John@Agency.io",
+test("mergeResumedTraceSummary preserves pre-resume LLM and search telemetry", () => {
+  const preResumeProvider = {
+    llm: {
+      calls: 49,
+      successes: 49,
+      failures: 0,
+      skipped: 0,
+      latencyMs: 382693,
+      avgLatencyMs: 7810,
+      inputTokens: 113197,
+      outputTokens: 60498,
+      totalTokens: 173695,
+      estimatedCostUsd: 0,
+      fallbackUses: 0,
+      models: {
+        "gemini-4-helium": {
+          calls: 49,
+          successes: 49,
+          failures: 0,
+          inputTokens: 113197,
+          outputTokens: 60498,
+          totalTokens: 173695,
+          estimatedCostUsd: 0,
         },
       },
     },
-    {
-      id: "l2",
-      fullName: "Unique Stealth Founder",
-      profile: { contactDetails: {} },
+    tavily: {
+      calls: 12,
+      successes: 12,
+      failures: 0,
+      skipped: 0,
+      latencyMs: 4800,
+      avgLatencyMs: 400,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: 0,
+      fallbackUses: 0,
+      models: {},
     },
-  ]);
-  assert.ok(keys.includes("linkedin:john-smith-agency"));
-  assert.ok(keys.includes("email:john@agency.io"));
-  assert.ok(!keys.includes("John Smith"), "must not emit risky bare name when exact identity exists");
-  assert.ok(keys.includes("Unique Stealth Founder"), "falls back to fullName when no stronger identity exists");
-
-  const merged = mergeHybridLeads(
-    [
-      { id: "af-1", fullName: "Alice", profile: { contactDetails: { linkedinUrl: "https://linkedin.com/in/alice-one" } } },
-      { id: "af-2", fullName: "Bob", profile: { contactDetails: { linkedinUrl: "https://linkedin.com/in/bob-two" } } },
-    ],
-    [
-      { id: "af-1", fullName: "Alice Dup ID", profile: { contactDetails: {} } },
-      { id: "cl-1", fullName: "Bob Dup LI", profile: { contactDetails: { linkedinUrl: "https://uk.linkedin.com/in/bob-two/" } } },
-      { id: "cl-2", fullName: "Carol", profile: { contactDetails: { linkedinUrl: "https://linkedin.com/in/carol-three" } } },
-    ],
+  };
+  const preResumeCost = {
+    estimatedUsd: 0.096,
+    searchCostUsd: 0.096,
+    inputTokens: 113197,
+    outputTokens: 60498,
+    totalTokens: 173695,
+    searchCredits: {
+      tavilySearch: 12,
+      tavilyExtract: 0,
+      brightDataSerp: 0,
+      brightDataScrape: 0,
+      totalCredits: 12,
+    },
+  };
+  const postResume = {
+    providerSummary: {
+      llm: {
+        calls: 0,
+        successes: 0,
+        failures: 0,
+        skipped: 0,
+        latencyMs: 0,
+        avgLatencyMs: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        fallbackUses: 0,
+        models: {},
+      },
+      brightdata: {
+        calls: 2,
+        successes: 2,
+        failures: 0,
+        skipped: 0,
+        latencyMs: 1000,
+        avgLatencyMs: 500,
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        estimatedCostUsd: 0,
+        fallbackUses: 0,
+        models: {},
+      },
+    },
+    costSummary: {
+      estimatedUsd: 0.003,
+      searchCostUsd: 0.003,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      searchCredits: {
+        tavilySearch: 0,
+        tavilyExtract: 0,
+        brightDataSerp: 2,
+        brightDataScrape: 0,
+        totalCredits: 2,
+      },
+    },
+  };
+  const merged = mergeResumedTraceSummary(
+    postResume as Record<string, any>,
+    preResumeProvider,
+    preResumeCost,
+    20,
   );
-  assert.deepEqual(
-    merged.map((m) => m.id),
-    ["af-1", "af-2", "cl-2"],
-  );
+  assert.equal(merged.providerSummary.llm.calls, 49);
+  assert.equal(merged.providerSummary.llm.totalTokens, 173695);
+  assert.equal(merged.providerSummary.llm.models["gemini-4-helium"].calls, 49);
+  assert.equal(merged.providerSummary.tavily.calls, 12);
+  assert.equal(merged.providerSummary.brightdata.calls, 2);
+  assert.equal(merged.costSummary.searchCredits.totalCredits, 14);
+  assert.equal(merged.costSummary.searchCostUsd, 0.099);
+  assert.equal(merged.costSummary.estimatedUsd, 0.099);
+  assert.equal(merged.costSummary.costPerAcceptedLead, 0.00495);
 });
 
 test("ensureAccountGraphSeeded lazily seeds once from company_profiles", () => {
@@ -233,65 +274,6 @@ test("syncClassicLeadsIntoAccountGraph enriches graph without downgrading verifi
   assert.equal(getAccountByDomain("blocked-stay-blocked.io")?.orgStatus, "blocked");
 });
 
-test("executeAccountFirstDiscovery honors excludeList keys", async () => {
-  const acc = upsertAccount({
-    accountId: "dom:exclude-check-agency.io",
-    rootDomain: "exclude-check-agency.io",
-    canonicalName: "exclude check agency",
-    displayName: "Exclude Check Agency",
-    businessModel: "b2b_services",
-    industry: "b2b outbound lead generation",
-    hqCountry: "UK",
-    orgStatus: "verified",
-  });
-  upsertAccountFacts([
-    {
-      accountId: acc.accountId,
-      factKey: "business_model",
-      factValue: "b2b_services",
-      confidence: 0.95,
-      evidenceQuote: "B2B outbound lead generation agency",
-      quoteVerified: true,
-      ttlDays: 90,
-    },
-  ]);
-
-  const res = await executeAccountFirstDiscovery({
-    sessionId: "af-exclude-test",
-    brief: "Founders of B2B outbound lead generation agencies in the UK",
-    targetLimit: 2,
-    excludeList: ["linkedin:skipped-founder", "Skipped Name"],
-    useLlmCompiler: false,
-    persistLeads: false,
-    ports: {
-      searchWeb: async (q) => {
-        if (!q.includes("site:linkedin.com/in/")) return [];
-        return [
-          {
-            title: "Alpha One - Founder - Exclude Check Agency | LinkedIn",
-            url: "https://uk.linkedin.com/in/skipped-founder",
-            content: "Founder at Exclude Check Agency, UK.",
-          },
-          {
-            title: "Skipped Name - CEO - Exclude Check Agency | LinkedIn",
-            url: "https://uk.linkedin.com/in/skipped-by-name",
-            content: "CEO at Exclude Check Agency, UK.",
-          },
-          {
-            title: "Allowed Founder - Founder - Exclude Check Agency | LinkedIn",
-            url: "https://uk.linkedin.com/in/allowed-founder",
-            content: "Founder at Exclude Check Agency, UK.",
-          },
-        ];
-      },
-    },
-  });
-  assert.deepEqual(
-    res.leads.map((l) => l.fullName),
-    ["Allowed Founder"],
-  );
-});
-
 test("harmony audit fixes: country aliasing, ISO subdomains, object intent evidence, and legacy model normalization", async () => {
   assert.equal(normalizeGeoCountry("IE"), "Ireland");
   assert.equal(normalizeGeoCountry("GB"), "UK");
@@ -391,20 +373,8 @@ test("harmony audit fixes: country aliasing, ISO subdomains, object intent evide
   assert.ok(syncedFacts.some((f) => f.factKey === "intent:hiring_outbound_sdr"));
 });
 
-test("session 8a8b7279 quality regressions: word-boundary ai, exclusion stripping, enterprise/junk block, /in/ guard, markdown parse, real geo, employer match, seed_classic default", async () => {
-  // 1. Default mode is seed_classic (unified pipeline, never bypassing Classic judge)
-  const prevMode = process.env.ACCOUNT_FIRST_ENGINE_MODE;
-  try {
-    delete process.env.ACCOUNT_FIRST_ENGINE_MODE;
-    assert.equal(getAccountFirstMode(), "seed_classic");
-    process.env.ACCOUNT_FIRST_ENGINE_MODE = "standalone";
-    assert.equal(getAccountFirstMode(), "standalone");
-  } finally {
-    if (prevMode === undefined) delete process.env.ACCOUNT_FIRST_ENGINE_MODE;
-    else process.env.ACCOUNT_FIRST_ENGINE_MODE = prevMode;
-  }
-
-  // 2. Exclusions must NOT leak into IcpSpec industries OR prospectContract company_type
+test("session 8a8b7279 quality regressions: word-boundary ai, exclusion stripping, and enterprise/junk block", () => {
+  // 1. Exclusions must NOT leak into IcpSpec industries OR prospectContract company_type
   const brief =
     "Founders, Co-Founders, Owners, and Managing Directors of AI automation agencies with 5-25 employees in the US, UK, or Australia actively hiring Python developers, using n8n or Zapier, exclude solo consultants and SaaS vendors";
   const spec = buildDeterministicIcpSpec(brief);
@@ -421,7 +391,7 @@ test("session 8a8b7279 quality regressions: word-boundary ai, exclusion strippin
     `deterministic fallback must not leak 'exclude ...' into company_type: ${JSON.stringify(companyTypes)}`,
   );
 
-  // 3. Word-boundary "ai" must NOT match "training"; EY & synthesized junk domains fail
+  // 2. Word-boundary "ai" must NOT match "training"; EY & synthesized junk domains fail
   const coachingAcc = upsertAccount({
     accountId: "dom:jt-coaching-test.com",
     rootDomain: "jt-coaching-test.com",
@@ -458,7 +428,7 @@ test("session 8a8b7279 quality regressions: word-boundary ai, exclusion strippin
   });
   assert.equal(evaluateAccountAgainstIcp(fakeAcc, [], spec).status, "fail", "legacy synthesized domain must fail");
 
-  // 4. Good AI automation agency DOES pass and appears in getSeedAccountsForBrief
+  // 3. Good AI automation agency passes ICP evaluation
   const goodAcc = upsertAccount({
     accountId: "dom:real-flowbridge-test.io",
     rootDomain: "real-flowbridge-test.io",
@@ -470,50 +440,5 @@ test("session 8a8b7279 quality regressions: word-boundary ai, exclusion strippin
     sizeBand: "11-50",
     orgStatus: "verified",
   });
-  const seed = await getSeedAccountsForBrief(brief, 20);
-  assert.ok(seed.accounts.some((e) => e.account.accountId === goodAcc.accountId));
-  assert.ok(!seed.accounts.some((e) => e.account.accountId === eyAcc.accountId));
-  assert.ok(!seed.accounts.some((e) => e.account.accountId === fakeAcc.accountId));
-  assert.ok(!seed.accounts.some((e) => e.account.accountId === coachingAcc.accountId));
-
-  // 5. executeAccountFirstDiscovery blocks /posts/, parses raw markdown names, rejects wrong geo & wrong employer
-  const afRes = await executeAccountFirstDiscovery({
-    sessionId: "af-quality-guards",
-    brief,
-    targetLimit: 5,
-    useLlmCompiler: false,
-    persistLeads: false,
-    ports: {
-      searchWeb: async (q) => {
-        if (!q.includes("FlowBridgeTest")) return [];
-        return [
-          {
-            title: "Random Event Post | LinkedIn",
-            url: "https://www.linkedin.com/posts/someone_flowbridgetest-event-12345",
-            content: "Founder at FlowBridgeTest speaking in New York.",
-          },
-          {
-            title: "https://www.linkedin.com/in/india-wrong-geo",
-            url: "https://www.linkedin.com/in/india-wrong-geo",
-            content: "# Ravindra Test\nHeadline: Founder at FlowBridgeTest\nLocation: Jaipur, Rajasthan, India\n",
-          },
-          {
-            title: "Other Co Founder - Founder at Unrelated Logistics | LinkedIn",
-            url: "https://www.linkedin.com/in/unrelated-logistics-guy",
-            content: "Founder at Unrelated Logistics in Austin, Texas. Mentioned FlowBridgeTest once.",
-          },
-          {
-            title: "https://www.linkedin.com/in/real-md-founder",
-            url: "https://www.linkedin.com/in/real-md-founder",
-            content: "# Alex Rivera\nHeadline: Co-Founder & Managing Director at FlowBridgeTest\nLocation: Austin, Texas, United States\n",
-          },
-        ];
-      },
-    },
-  });
-  assert.deepEqual(
-    afRes.leads.map((l) => l.fullName),
-    ["Alex Rivera"],
-  );
-  assert.ok(afRes.leads[0].location.includes("Austin"));
+  assert.equal(evaluateAccountAgainstIcp(goodAcc, [], spec).status, "pass");
 });

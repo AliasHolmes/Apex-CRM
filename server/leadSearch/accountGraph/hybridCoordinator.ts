@@ -1,14 +1,9 @@
 /**
- * Hybrid Engine Coordinator (Account-First + Classic Backstop).
+ * Account Graph Entity & Dedupe Sync (Post-Persist).
  *
- * Bridges the strengths of both discovery engines without undermining either:
- *   1. Account-First runs first for 0ms SQL reuse of verified orgs, up-front
- *      business-model filtering, zero-thinking Fact-Card ingest, and brief-relative
- *      match_scores.
- *   2. Classic handles shortfalls (solo founders, stealth/LinkedIn-only leads,
- *      novel geos/niches), multi-turn contract deltas, and checkpoint resumes.
- *   3. Classic's newly persisted winners feed BACK into accounts, account_facts,
- *      leads.account_id, and match_scores so future Account-First runs compound.
+ * Maintains verified accounts, account_facts, leads.account_id, and
+ * brief-relative match_scores after the unified Classic pipeline persists
+ * winners, without mutating CRM workflow fields or injecting seed queries.
  */
 import {
   getAccountByCanonicalName,
@@ -16,16 +11,14 @@ import {
   getAccountFacts,
   getLeadsDb,
   linkLeadAccountId,
-  queryAccountsForIcp,
   upsertAccount,
   upsertAccountFacts,
   upsertMatchScoresBatch,
   type StoredAccount,
 } from "../../db.js";
-import { canonicalLinkedInIdentity } from "../../services/linkedinEvidence.js";
 import { normalizeCompanyName } from "../../../src/utils/leadDedupe.js";
-import { isFlagEnabled } from "../featureFlags.js";
 import {
+  classifyTitleToSeniority,
   extractRootDomain,
   inferCountryFromLocationOrLinkedIn,
   isLikelyFakeSynthesizedDomain,
@@ -36,7 +29,6 @@ import {
   resolveCanonicalAccountKey,
 } from "./accountKey.js";
 import { backfillAccountGraphFromLegacy } from "./backfill.js";
-import { classifyTitleToSeniority } from "./factCardExtractor.js";
 import {
   compileIcpSpec,
   evaluateAccountAgainstIcp,
@@ -57,68 +49,6 @@ export type ClassicSyncSummary = {
   leadsLinked: number;
   matchScoresWritten: number;
 };
-
-export function getAccountFirstMode(): "seed_classic" | "standalone" {
-  const raw = String(process.env.ACCOUNT_FIRST_ENGINE_MODE || "").trim().toLowerCase();
-  return raw === "standalone" ? "standalone" : "seed_classic";
-}
-
-export type SeedAccountsResult = {
-  icpId: string;
-  accounts: Array<{
-    account: StoredAccount;
-    fitScore: number;
-    intentScore: number;
-  }>;
-};
-
-/**
- * Unified Account-Seeded Pipeline Phase A (0ms, $0, zero LLM).
- * Queries verified non-enterprise, non-junk accounts matching strict icp-v2 predicates
- * so Classic's SignalStore & PlanStage prioritize them while keeping Classic's full
- * Extractor + Verifier + Company Attribution + Finalist Judge + Telemetry quality bar.
- */
-export async function getSeedAccountsForBrief(
-  brief: string,
-  limit = 20,
-): Promise<SeedAccountsResult> {
-  const spec = await compileIcpSpec(brief, { useLlm: false });
-  const candidates = queryAccountsForIcp({
-    allowedBusinessModels: spec.allowedBusinessModels,
-    excludedBusinessModels: spec.excludedBusinessModels,
-    countries: spec.geoCountries,
-    limit: Math.max(limit * 4, 40),
-  });
-  const passing: SeedAccountsResult["accounts"] = [];
-  for (const acc of candidates) {
-    if (acc.orgStatus !== "verified") continue;
-    const facts = getAccountFacts(acc.accountId);
-    const ev = evaluateAccountAgainstIcp(acc, facts, spec);
-    if (ev.status !== "pass") continue;
-    passing.push({
-      account: acc,
-      fitScore: ev.fitScore,
-      intentScore: ev.intentScore,
-    });
-  }
-  passing.sort((a, b) => b.fitScore + b.intentScore - (a.fitScore + a.intentScore));
-  return {
-    icpId: spec.icpId,
-    accounts: passing.slice(0, Math.max(1, limit)),
-  };
-}
-
-export function shouldRunAccountFirst(options: {
-  initialCheckpoint?: unknown;
-  parentSessionId?: string;
-  skipAccountFirst?: boolean;
-}): boolean {
-  if (!isFlagEnabled.accountFirstEngine()) return false;
-  if (options.initialCheckpoint) return false;
-  if (options.parentSessionId) return false;
-  if (options.skipAccountFirst) return false;
-  return true;
-}
 
 /**
  * Lazily seeds the Account Graph from legacy company_profiles the first time
@@ -156,71 +86,6 @@ export function ensureAccountGraphSeeded(
     log(`[Hybrid] Account Graph lazy seed skipped (non-fatal): ${err?.message || err}`);
     return { ran: false, accountsCreatedOrUpdated: 0, leadsLinked: 0 };
   }
-}
-
-/**
- * Extracts exact deduplication keys from Account-First persisted leads so the
- * Classic backstop never re-searches or duplicates already-won leads.
- * Prefers exact LinkedIn/email identities; falls back to fullName only when no
- * stronger identifier exists to avoid common-name false collisions.
- */
-export function extractExclusionKeysFromLeads(leads: any[]): string[] {
-  const out = new Set<string>();
-  for (const lead of leads || []) {
-    if (!lead) continue;
-    const liUrl = String(
-      lead?.profile?.contactDetails?.linkedinUrl ||
-        lead?.contactDetails?.linkedinUrl ||
-        lead?.sourceUrl ||
-        "",
-    ).trim();
-    const email = String(
-      lead?.profile?.contactDetails?.email ||
-        lead?.contactDetails?.email ||
-        lead?.email ||
-        "",
-    )
-      .trim()
-      .toLowerCase();
-    const liKey = canonicalLinkedInIdentity(liUrl);
-    if (liKey) out.add(liKey);
-    if (email && email.includes("@")) out.add(`email:${email}`);
-    if (!liKey && !email) {
-      const name = String(lead?.fullName || lead?.profile?.fullName || "").trim();
-      if (name) out.add(name);
-    }
-  }
-  return Array.from(out);
-}
-
-/**
- * Merges Account-First prefix leads with Classic backstop leads while preserving
- * order and deduplicating by persisted id (or canonical LinkedIn identity).
- */
-export function mergeHybridLeads<T extends Record<string, any>>(
-  accountFirstLeads: T[],
-  classicLeads: T[],
-): T[] {
-  const merged: T[] = [];
-  const seenIds = new Set<string>();
-  const seenLi = new Set<string>();
-  for (const lead of [...(accountFirstLeads || []), ...(classicLeads || [])]) {
-    if (!lead) continue;
-    const id = String(lead.id || "").trim();
-    const liUrl = String(
-      lead?.profile?.contactDetails?.linkedinUrl ||
-        lead?.contactDetails?.linkedinUrl ||
-        lead?.sourceUrl ||
-        "",
-    ).trim();
-    const liKey = canonicalLinkedInIdentity(liUrl);
-    if (id && seenIds.has(id)) continue;
-    if (liKey && seenLi.has(liKey)) continue;
-    if (id) seenIds.add(id);
-    if (liKey) seenLi.add(liKey);
-    merged.push(lead);
-  }
-  return merged;
 }
 
 /**

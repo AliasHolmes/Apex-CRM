@@ -96,6 +96,13 @@ export function mapCandidateToPersistedLead(
           Math.floor(compositeScore * (hasAccountContext ? 0.96 : 0.9)),
         )
       : 0;
+  const providerRaw = String(p.sourceProvider || "tavily").trim();
+  const providerLower = providerRaw.toLowerCase();
+  const providerLabel = providerLower.startsWith("brightdata")
+    ? "Bright Data"
+    : providerLower === "tavily"
+      ? "Tavily"
+      : providerRaw;
   return {
     id: leadId,
     profile: p,
@@ -103,7 +110,7 @@ export function mapCandidateToPersistedLead(
     provenance: "engine",
     notes: hasAccountContext
       ? `LinkedIn-indexed lead with account context. ${p.companyAccount?.painSummary || "Review profile and advance to outreach."}`
-      : "Discovered via Tavily LinkedIn-indexed search.",
+      : `Discovered via ${providerLabel} LinkedIn-indexed search.`,
     createdAt: p.createdAt || now,
     tags: Array.from(
       new Set(

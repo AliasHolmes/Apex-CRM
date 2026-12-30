@@ -38,8 +38,8 @@ import {
   normalizeSizeBand,
   resolveAccountHqCountry,
   resolveCanonicalAccountKey,
+  classifyTitleToSeniority,
 } from "./accountKey.js";
-import { classifyTitleToSeniority } from "./factCardExtractor.js";
 import {
   buildDeterministicIcpSpec,
   computeIcpId,

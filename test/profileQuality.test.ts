@@ -54,12 +54,15 @@ test("social proof parsing", async (t) => {
     assert.equal(proof.connections, 28);
   });
 
-  await t.test("ghost floor only fires on measured zeros", () => {
+  await t.test("ghost floor fires on measured zeros and tiny follower-unknown stubs", () => {
     assert.equal(isGhostProfile({ followers: 0, connections: 20, influencer: false }), true);
     assert.equal(isGhostProfile({ followers: 0, connections: null, influencer: false }), true);
     assert.equal(isGhostProfile({ followers: 31, connections: 28, influencer: false }), false);
     assert.equal(isGhostProfile({ followers: null, connections: null, influencer: false }), false);
     assert.equal(isGhostProfile({ followers: 0, connections: 500, influencer: false }), false);
+    assert.equal(isGhostProfile({ followers: null, connections: 7, influencer: false }), true);
+    assert.equal(isGhostProfile({ followers: null, connections: 15, influencer: false }), false);
+    assert.equal(isGhostProfile({ followers: null, connections: 7, influencer: true }), false);
   });
 });
 

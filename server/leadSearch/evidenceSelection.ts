@@ -159,9 +159,17 @@ const sourceEvidencePieces = (lead: Record<string, any>, evidenceText?: string) 
   ...(Array.isArray(lead.evidence?.snippets) ? lead.evidence.snippets.map((item: any) => typeof item === 'string' ? item : item?.text) : [])
 ]);
 
-const toSentences = (pieces: string[]) => unique(pieces.flatMap(piece =>
-  String(piece || '').replace(/\r/g, '').split(/(?:\n)+|[.!?;]+\s+/).map(sentence => clean(sentence, 520))
-));
+const toSentences = (pieces: string[]) => unique(pieces.flatMap(piece => {
+  const withoutComments = String(piece || '')
+    .replace(/\b\d+\s+comments?\b[\s\S]*$/i, '')
+    .replace(/\bLike\s+Reply\s+\d+\s+Reaction[\s\S]*$/i, '')
+    .replace(/\r/g, '');
+  if (/\bReport this comment\b/i.test(withoutComments)) return [];
+  return withoutComments
+    .split(/(?:\n)+|[.!?;]+\s+/)
+    .map(sentence => clean(sentence, 520))
+    .filter(Boolean);
+}));
 
 const crop = (text: string, maxChars: number, terms: string[] = []) => {
   const normalized = clean(text, 2_000);

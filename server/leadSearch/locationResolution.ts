@@ -9,6 +9,7 @@
  *         so evidenceSelection.ts never auto-passes person_location from HQ country.
  */
 import type { Qualification } from "./finalistJudge.js";
+import { isValidLocationFragment } from "./stages/extractStage.js";
 
 export type LocationResolutionResult = {
   location: string;
@@ -55,6 +56,7 @@ function cleanPlaceQuote(raw: string, currentCompany?: string): string {
   s = stripCompanyAndRolePrefix(s, currentCompany);
   s = s.replace(/^[\s\-|,.;:]+|[\s\-|,.;:]+$/g, "").trim();
   if (s.length < 2 || s.length > 80) return "";
+  if (!isValidLocationFragment(s)) return "";
   if (SERVICE_AREA_RE.test(s)) return "";
   if (NON_LOCATION_WORD_RE.test(s)) return "";
   if (!/[a-zA-Z]{2,}/.test(s)) return "";

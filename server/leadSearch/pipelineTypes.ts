@@ -114,8 +114,6 @@ export type PipelineSessionState = {
   abortController: AbortController;
   telemetry: MiningTelemetryRecorder;
   debugLogs: Array<Record<string, any>>;
-  seededCompanyNames?: string[];
-  attemptedSeededCompanies?: Set<string>;
   urlRetryQueue?: Set<string>;
   previousRoundSummary?: any;
   roundHistory?: any[];

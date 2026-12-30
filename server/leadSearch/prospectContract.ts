@@ -1585,6 +1585,47 @@ export function buildContractFallbackQueries(
   const vertical = rawVertical ? rawVertical.replace(/^"|"$/g, '').trim() : '';
 
   // Generate Cartesian grid of single roles x single locations (global when no geo).
+  // When a country/region with known metros is specified and no explicit city was requested,
+  // rotate top unvisited COUNTRY_TO_METROS hubs via metroWithCountry for >=2 of 4 grid slots.
+  // Explicit single-city prompts stay verbatim; open_global emits no invented locations.
+  const explicitCities = new Set<string>();
+  const locTextForCityCheck = `${briefLower} ${extractedLocations.join(' ').toLowerCase()}`;
+  for (const metroList of Object.values(COUNTRY_TO_METROS)) {
+    for (const metro of metroList) {
+      if (AMBIGUOUS_METRO_NAMES.has(metro.toLowerCase())) continue;
+      const escaped = metro.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(locTextForCityCheck)) {
+        explicitCities.add(metro.toLowerCase());
+      }
+    }
+  }
+  const metroLocations: string[] = [];
+  if (hasGeo && detectedCountries.length > 0 && explicitCities.size === 0) {
+    const perCountryHubs = detectedCountries
+      .map((c) => ({
+        country: c,
+        hubs: (COUNTRY_TO_METROS[c.toLowerCase()] || []).slice(0, 3),
+      }))
+      .filter((entry) => entry.hubs.length > 0);
+    if (perCountryHubs.length > 0) {
+      // Slot 0: primary country anchor; slots 1-2+: round-robin unvisited hubs.
+      metroLocations.push(detectedCountries[0]);
+      const maxHubDepth = Math.max(...perCountryHubs.map((e) => e.hubs.length));
+      for (let d = 0; d < maxHubDepth && metroLocations.length < 4; d++) {
+        for (const entry of perCountryHubs) {
+          if (metroLocations.length >= 4) break;
+          const hub = entry.hubs[d];
+          if (!hub) continue;
+          const qualified = metroWithCountry(hub, entry.country);
+          if (!metroLocations.some((m) => m.toLowerCase() === qualified.toLowerCase())) {
+            metroLocations.push(qualified);
+          }
+        }
+      }
+    }
+  }
+  const activeLocations = metroLocations.length >= 2 ? metroLocations : locations;
+
   // Global mode varies by role + discovery modifier to keep 4 unique queries
   // (role cycling alone collapses to 2 when roles=2 and loc='').
   const globalModifiers = ['', 'leadership', 'portfolio', 'team'];
@@ -1592,7 +1633,7 @@ export function buildContractFallbackQueries(
   const maxPairs = 4;
   for (let i = 0; i < maxPairs; i++) {
     const role = roles[i % roles.length];
-    const loc = hasGeo ? locations[i % locations.length] : globalModifiers[i % globalModifiers.length];
+    const loc = hasGeo ? activeLocations[i % activeLocations.length] : globalModifiers[i % globalModifiers.length];
     const parts = [vertical, role, loc].filter(Boolean);
     let baseQuery = parts.join(' ');
     if (isAgencyBrief && agencyDisambiguation) {
@@ -1712,6 +1753,7 @@ ${suppliedSpec ? `User-supplied editable search spec (these are immutable constr
 - For each requirement, specify evidenceModality: 'structured_profile' for title/role/location/industry, 'open_web_signal' for hiring/funding/technology/pain triggers, 'inferred' for company size.
 - acceptableTerms are short alternatives for the same stated requirement, never broader personas.
 - Strict single-role and single-geo query constraint: Each query in initialQueries must target EXACTLY ONE role (e.g. one of the stated titles) and at most ONE location/metro (e.g. one country or one city). NEVER concatenate multiple synonym roles in a single query (e.g. FORBIDDEN: 'procurement director head of procurement purchasing manager'). Distribute different roles and locations across distinct queries instead.
+- Use quotes around concise multi-word role or organization phrases (e.g. "managing director", "freight forwarder") and fill metro slots with major country hubs when a country (not a single city) is requested; keep open_global briefs free of invented cities or countries.
 - Queries in initialQueries must NEVER contain negative exclusion operators (e.g. -software, -SaaS). Exclusions belong strictly in the contract exclusions list, not in search queries.
 - Do not use Google dorks, site:, or the word LinkedIn in initialQueries.
 - coveredRequirementIds may reference only the returned requirement ids.

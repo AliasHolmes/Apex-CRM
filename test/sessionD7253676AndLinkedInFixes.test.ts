@@ -7,7 +7,6 @@ import {
   normalizeSizeBand,
   resolveAccountHqCountry,
 } from "../server/leadSearch/accountGraph/accountKey.js";
-import { persistCompanyFactCard } from "../server/leadSearch/accountGraph/factCardExtractor.js";
 import { extractCompanySourceText } from "../server/leadSearch/companyAttribution.js";
 import { buildDeterministicProspectContract } from "../server/leadSearch/prospectContract.js";
 import { resolveTitleFromQualification } from "../server/leadSearch/titleResolution.js";
@@ -20,11 +19,10 @@ import {
 } from "../server/services/linkedinEvidence.js";
 import { probeLinkedInUrlLiveness, annotateLeadsLinkedInLiveness } from "../server/leadSearch/linkedinLiveness.js";
 import { toLinkedInSearchQuery } from "../server/leadSearch/strategist.js";
-import { isValidFlywheelCompany, buildAccountFlywheelItems, executePlanStage } from "../server/leadSearch/stages/planStage.js";
+import { isValidFlywheelCompany, buildAccountFlywheelItems } from "../server/leadSearch/stages/planStage.js";
 import { isCompanyProfileLead } from "../server/leadSearch/stages/extractStage.js";
 import { filterNonDecisionMakers } from "../server/leadSearch/stages/judgeStage.js";
 import { isBlockedAccountNameOrDomain } from "../server/leadSearch/accountGraph/accountKey.js";
-import { scheduleAdaptiveRetrievalTasks } from "../server/leadSearch/adaptiveScheduler.js";
 import { estimateLLMCostUsd } from "../server/leadSearch/telemetry.js";
 import { validateEngineConfig } from "../server/configValidation.js";
 import { findCompanyWebsite } from "../server/leadSearch/companyIntent.js";
@@ -105,29 +103,6 @@ test("Step 1: normalizeSizeBand and resolveAccountHqCountry precedence & tie han
     }),
     { country: "UK", source: "lead_majority", rank: 1 },
   );
-});
-
-test("Step 1: factCardExtractor checks .valid on verifyEvidencePassage (no grounding bypass)", () => {
-  const result = persistCompanyFactCard(
-    {
-      companyName: "FactCard Test Org",
-      businessModel: "b2b_services",
-      industry: "ai automation",
-      offering: "workflow automation",
-      toolsDetected: [],
-      hiringRoles: [],
-      verbatimQuote: "completely invented hallucinated quote never in text",
-      confidence: 0.9,
-    },
-    {
-      domain: "factcardtest.io",
-      sourceUrl: "https://factcardtest.io",
-      rawEvidence: "We build supply chain logistics hardware for retail warehouses.",
-    },
-  );
-  assert.ok(result);
-  assert.equal(result.account.orgStatus, "provisional");
-  assert.equal(result.facts.find((f) => f.factKey === "business_model")?.quoteVerified, false);
 });
 
 test("Step 1: companyAttribution marks guessed domain provenance when no URL exists", () => {
@@ -356,7 +331,7 @@ test("Step 3C & Step 5: opt-in -inurl: suffix, pipe stripping, and seed_account_
       lane: "person",
       excludeNonProfilePaths: true,
     }),
-    "site:linkedin.com/in/ AI agency founder -inurl:posts -inurl:jobs -inurl:company",
+    "site:linkedin.com/in/ AI agency founder -inurl:posts -inurl:jobs -inurl:company -inurl:pulse",
   );
 
   assert.equal(isValidFlywheelCompany("Mach9 | Generative AI Strategy"), true);
@@ -364,24 +339,11 @@ test("Step 3C & Step 5: opt-in -inurl: suffix, pipe stripping, and seed_account_
     ["Mach9 | Generative AI Strategy", "TechTide AI"],
     { person: { includeTitles: ["founder"] }, requiresPerson: true } as any,
     8,
-    { maxItems: 2, priority: 1, category: "account_graph_seed", seedAccountGuard: true },
+    { maxItems: 2, priority: 1, category: "account_flywheel" },
   );
   assert.equal(seedItems.length, 2);
   assert.match(seedItems[0].query, /"Mach9"/);
   assert.doesNotMatch(seedItems[0].query, /Generative AI Strategy/);
-
-  const scheduled = scheduleAdaptiveRetrievalTasks(
-    [
-      { query: "seed 1", family: "company_type", lane: "person", priority: 1, seedAccountGuard: true } as any,
-      { query: "normal 1", family: "company_type", lane: "person", priority: 10 } as any,
-      { query: "normal 2", family: "company_type", lane: "person", priority: 11 } as any,
-      { query: "normal 3", family: "company_type", lane: "person", priority: 12 } as any,
-    ],
-    [{ family: "company_type", lane: "person", provider: "tavily", outcome_runs: 20, qualified_candidates: 1 }],
-    { enabled: true, maxTasks: 2, minOutcomeRuns: 8, round: 1 },
-  );
-  assert.ok(scheduled.tasks.some((t) => t.query === "seed 1"));
-  assert.ok(scheduled.decisions.some((d) => d.query === "seed 1" && d.reason === "seed_account_guard"));
 });
 
 test("Step 3D: telemetry prices gemini-4-helium at $0.00 and configValidation warns on display-only caps", () => {
@@ -604,111 +566,4 @@ test("d623a9c3 follow-up fixes: no repeated seed loops, generic role/domain bloc
     triage.admitted.map((c) => c.candidateId),
     ["c3"],
   );
-
-  // Seed slots never loop across rounds even if dropped as near-duplicates
-  const state: any = {
-    abortController: new AbortController(),
-    debugLogs: [],
-    seededCompanyNames: ["Dexro AI", "AIBC Solutions", "Third Agency"],
-    attemptedSeededCompanies: new Set<string>(["dexro ai", "aibc solutions"]),
-    queryRuns: [],
-  };
-  const planRes = await executePlanStage(
-    {
-      config: {
-        sessionId: "s-seed-test",
-        promptQuery: "Founders of AI automation agencies",
-        targetLimit: 20,
-        contract: {
-          brief: "Founders of AI automation agencies",
-          requirements: [
-            {
-              id: "person_role-1",
-              scope: "person_role",
-              importance: "hard",
-              description: "Founder",
-              acceptableTerms: ["Founder"],
-            },
-          ],
-          initialQueries: [
-            { query: "Founder AI automation agency USA", family: "identity_role_geo", lane: "person", priority: 10 },
-            { query: "Owner AI automation agency UK", family: "identity_role_geo", lane: "person", priority: 11 },
-            { query: "CEO AI automation agency Australia", family: "identity_role_geo", lane: "person", priority: 12 },
-            { query: "Co-Founder AI automation studio USA", family: "identity_role_geo", lane: "person", priority: 13 },
-          ],
-        },
-        capacity: { candidateBatchSize: 20 },
-      },
-      state,
-      ports: {},
-      logEvent: () => {},
-      recordTrace: () => {},
-    } as any,
-    {
-      round: 1,
-      remaining: 20,
-      generatedQueries: [],
-      seenQueryTexts: new Set<string>(),
-      searchSpec: { mode: "person_first", requiresPerson: true, person: { includeTitles: ["Founder"] } } as any,
-      discoveryProviderMode: "hybrid",
-      stats: { scout: {} },
-    },
-  );
-  const queries = planRes.roundPlans.map((p) => p.executableQuery);
-  assert.ok(!queries.some((q) => /dexro ai|aibc solutions/i.test(q)));
-  assert.ok(state.attemptedSeededCompanies.has("third agency"));
-  assert.ok(queries.some((q) => /third agency/i.test(q)));
-
-  // Second call: a seed that matches an already-seen query is marked attempted without trimming planItems
-  const state2: any = {
-    abortController: new AbortController(),
-    debugLogs: [],
-    seededCompanyNames: ["Fourth Agency"],
-    queryRuns: [],
-  };
-  const planRes2 = await executePlanStage(
-    {
-      config: {
-        sessionId: "s-seed-test-2",
-        promptQuery: "Founders of AI automation agencies",
-        targetLimit: 20,
-        contract: {
-          brief: "Founders of AI automation agencies",
-          requirements: [
-            {
-              id: "person_role-1",
-              scope: "person_role",
-              importance: "hard",
-              description: "Founder",
-              acceptableTerms: ["Founder"],
-            },
-          ],
-          initialQueries: [
-            { query: "Founder AI automation agency USA", family: "identity_role_geo", lane: "person", priority: 10 },
-            { query: "Owner AI automation agency UK", family: "identity_role_geo", lane: "person", priority: 11 },
-            { query: "CEO AI automation agency Australia", family: "identity_role_geo", lane: "person", priority: 12 },
-            { query: "Co-Founder AI automation studio USA", family: "identity_role_geo", lane: "person", priority: 13 },
-          ],
-        },
-        capacity: { candidateBatchSize: 20 },
-      },
-      state: state2,
-      ports: {},
-      logEvent: () => {},
-      recordTrace: () => {},
-    } as any,
-    {
-      round: 1,
-      remaining: 20,
-      generatedQueries: [],
-      seenQueryTexts: new Set<string>(['site:linkedin.com/in/ "fourth agency" "founder"']),
-      searchSpec: { mode: "person_first", requiresPerson: true, person: { includeTitles: ["Founder"] } } as any,
-      discoveryProviderMode: "hybrid",
-      stats: { scout: {} },
-    },
-  );
-  assert.ok(state2.attemptedSeededCompanies.has("fourth agency"));
-  assert.ok(!planRes2.roundPlans.some((p) => /fourth agency/i.test(p.executableQuery)));
-  assert.ok(planRes2.roundPlans.some((p) => /owner ai automation agency uk/i.test(p.executableQuery)));
-  assert.ok(planRes2.roundPlans.some((p) => /ceo ai automation agency australia/i.test(p.executableQuery)));
 });

@@ -87,11 +87,23 @@ export function cleanSnippetNoise(text?: string): string {
     .trim();
 }
 
+export function stripLinkedInPostComments(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/\b\d+\s+comments?\b[\s\S]*$/i, "")
+    .replace(/\bLike\s+Reply\s+\d+\s+Reaction[\s\S]*$/i, "")
+    .replace(/\*?\s*Report this comment[\s\S]*$/i, "")
+    .trim();
+}
+
 export function buildCleanEvidence(item: any): string {
   const url = item?.url || "";
   const title = cleanSnippetNoise(item?.title || "Untitled result");
   const rawSnippet = item?.content || item?.raw_content || "";
-  const cleaned = cleanSnippetNoise(rawSnippet);
+  let cleaned = cleanSnippetNoise(rawSnippet);
+  if (/linkedin\.com\/(?:posts|feed\/update)\//i.test(String(url))) {
+    cleaned = stripLinkedInPostComments(cleaned);
+  }
   const configuredSnippetMax = Number(
     process.env.LEAD_EXTRACTION_SNIPPET_MAX_CHARS || 0,
   );
@@ -153,14 +165,34 @@ const ROLE_WORD_REGEX =
   /\b(?:founder|co-founder|owner|ceo|cto|cfo|coo|cmo|cro|chief|president|director|head|vp|vice president|manager|lead|partner|principal|engineer|developer|designer|consultant|specialist|advisor|analyst|architect|officer|executive|recruiter|associate|assistant|intern|student|coach|strategist|marketer|scientist|researcher|editor|writer|producer)\b/i;
 const PLACE_LIKE_REGEX = /^[A-Z][A-Za-z.' -]+(?:,\s*[A-Z][A-Za-z.' -]+){1,3}$/;
 
+const UK_POSTCODE_RE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i;
+const VALID_ISO2_LOCATION_RE = /^(?:US|UK|GB|AU|CA|DE|FR|NL|IE|NZ|IN|SG|EU)$/i;
+const DANGLING_LOCATION_TAIL_RE =
+  /\b(?:focused on|specializing in|helping|and|for|with|in|of|at|the|to|from)\s*$/i;
+
+export function isValidLocationFragment(raw: string): boolean {
+  const s = String(raw || "").trim().replace(/[.,;:]+$/, "").trim();
+  if (!s) return false;
+  if (UK_POSTCODE_RE.test(s)) return false;
+  if (s.length < 3 && !VALID_ISO2_LOCATION_RE.test(s)) return false;
+  if (DANGLING_LOCATION_TAIL_RE.test(s)) return false;
+  return true;
+}
+
 export function extractSerpLocation(snippet: string): string | undefined {
   if (!snippet) return undefined;
   const explicit = snippet.match(
-    /(?:[Ll]ocation:\s*|\b[Bb]ased in\s+)([A-Z][A-Za-z.' -]{1,38}(?:,\s*[A-Z][A-Za-z.' -]{1,38}){0,2})/,
+    /(?:[Ll]ocation:\s*|\b[Bb]ased in\s+)([A-Z][A-Za-z.' -]{1,38}(?:,\s*[A-Z][A-Za-z.' -]{1,38}){0,2})(?![0-9])/,
   );
-  if (explicit?.[1]) return explicit[1].trim().replace(/[.\s]+$/, "");
+  if (explicit?.[1]) {
+    const candidate = explicit[1].trim().replace(/[\s\-.,;:]+$/, "");
+    if (isValidLocationFragment(candidate)) return candidate;
+    return undefined;
+  }
   const leading = snippet.split(/\s*[\u00b7\u2022|]\s*|\.\s+/)[0]?.trim() || "";
-  if (leading.length <= 60 && PLACE_LIKE_REGEX.test(leading)) return leading;
+  if (leading.length <= 60 && PLACE_LIKE_REGEX.test(leading) && isValidLocationFragment(leading)) {
+    return leading;
+  }
   return undefined;
 }
 
@@ -502,10 +534,14 @@ export async function executeExtractStage(
     }
 
     // c) Check LinkedIn profile requirement
-    const isExplicitLinkedInProfile = Boolean(
-      /linkedin\.com\/in\/[^/?#]+/i.test(effectiveUrl) ||
-        (handle && isValidLinkedInHandle(handle)),
-    );
+    const isNonProfileLinkedInPath =
+      /linkedin\.com\/(?:posts|pulse|feed\/update|activity|jobs|company)\//i.test(effectiveUrl);
+    const isExplicitLinkedInProfile =
+      !isNonProfileLinkedInPath &&
+      Boolean(
+        /linkedin\.com\/in\/[^/?#]+/i.test(effectiveUrl) ||
+          (handle && isValidLinkedInHandle(handle)),
+      );
 
     // If item is from a signal lane and has no LinkedIn URL, route company signal to signalStore if available
     const isSignalLane = item._queryLane === "signal" || item.lane === "signal";
@@ -1215,10 +1251,13 @@ export async function executeExtractStage(
     input.candidateCeiling || rerankPoolTarget,
     rerankPoolTarget,
   );
-  const remainingToTarget = Math.max(0, config.targetLimit - state.acceptedLeads.length);
+  const qualifiedCount = Array.isArray(state.qualifiedLeads)
+    ? state.qualifiedLeads.length
+    : 0;
+  const remainingToTarget = Math.max(0, config.targetLimit - qualifiedCount);
   const isLateRoundDiet =
     round >= 2 &&
-    (remainingToTarget <= 5 || state.acceptedLeads.length >= config.targetLimit);
+    (remainingToTarget <= 5 || qualifiedCount >= config.targetLimit);
 
   const neededPoolRemaining = isLateRoundDiet
     ? Math.max(4, Math.ceil(remainingToTarget * 1.5))
@@ -1265,7 +1304,7 @@ export async function executeExtractStage(
 Rules:
 - Extract every person who has a full name and an associated role, title, company, or headline.
 - Do not invent data. Use empty strings for missing fields.
-- Set contactDetails.linkedinUrl to the candidate's canonical LinkedIn profile URL from LINK or the snippet (e.g. https://linkedin.com/in/username). If LINK is a LinkedIn post or redirect, extract the person's profile URL. Never synthesize, invent, or guess a LinkedIn URL. If LINK is a company website, article, or company post without a personal profile URL, leave contactDetails.linkedinUrl empty.
+- Set contactDetails.linkedinUrl to the candidate's canonical LinkedIn profile URL from LINK or the snippet (e.g. https://linkedin.com/in/username). Never synthesize, invent, or guess a LinkedIn profile URL from a LinkedIn post, pulse, feed, or redirect URL; only use an explicit /in/ profile URL present in LINK or the snippet. If LINK is a company website, article, or LinkedIn post without an explicit personal /in/ profile URL, leave contactDetails.linkedinUrl empty.
 - If LINK is not a LinkedIn URL or is missing, leave contactDetails.linkedinUrl empty.
 - Preserve SOURCE_PROVIDER as sourceProvider.
 - Add evidenceReasons as 1 short factual summary of the person's role/company from the snippet.

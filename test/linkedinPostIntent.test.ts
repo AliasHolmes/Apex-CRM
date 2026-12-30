@@ -8,6 +8,7 @@ process.env.APEX_DB_PATH = path.join(os.tmpdir(), `post-intent-test-${Date.now()
 const {
   buildLinkedInPostSearchQuery,
   extractPostSnippets,
+  isPostAuthorMatch,
   computePostIntentQuality,
   runLinkedInPostIntentEnrichment,
   classifyLinkedInPostIntentBatch
@@ -656,4 +657,112 @@ test('classifyLinkedInPostIntentBatch classifies multiple candidates in single b
       process.env.OPENAI_API_KEY = originalKey;
     }
   }
+});
+
+test('isPostAuthorMatch and extractPostSnippets reject wrong-person and company-page posts', () => {
+  const frank = {
+    fullName: 'Frank Zadeh',
+    currentCompany: 'Intelagentics',
+    contactDetails: { linkedinUrl: 'https://www.linkedin.com/in/frank-zadeh-61a31a383' },
+  };
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/posts/frank-lofaro_after-scaling-hiring-activity-7401266366550265856-qPzg',
+      'Top 5 Hiring Questions',
+      frank,
+    ),
+    false,
+  );
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/posts/frank-zadeh_new-workflow-activity-7401266366550265856-abcd',
+      'New workflow',
+      frank,
+    ),
+    true,
+  );
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/posts/intelagentics_hiring-python-activity-12345',
+      'Hiring Python',
+      frank,
+    ),
+    false,
+  );
+
+  const kerry = {
+    fullName: 'Kerry-Ann Richards',
+    currentCompany: 'DraftClicks',
+    contactDetails: { linkedinUrl: 'https://www.linkedin.com/in/kerry-ann-richards-450412108' },
+  };
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/posts/kerrypain_gen-z-talent-activity-7348251273852334080-yy2e',
+      'Gen Z talent',
+      kerry,
+    ),
+    false,
+  );
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/in/kerry-ann-richards-450412108/recent-activity/all/',
+      'Activity',
+      kerry,
+    ),
+    true,
+  );
+
+  const lewis = {
+    fullName: 'Lewis McGuinness',
+    contactDetails: { linkedinUrl: 'https://www.linkedin.com/in/lewis-mcguinness' },
+  };
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/posts/lewismcguinness_automation-activity-12345',
+      'Automation update',
+      lewis,
+    ),
+    true,
+  );
+
+  // /feed/update/ without handle requires title prefix matching full name
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/feed/update/urn:li:activity:99999/',
+      "Frank Zadeh's Post - Hiring Python dev",
+      frank,
+    ),
+    true,
+  );
+  assert.strictEqual(
+    isPostAuthorMatch(
+      'https://www.linkedin.com/feed/update/urn:li:activity:99999/',
+      "Frank Lofaro's Post - Hiring tips",
+      frank,
+    ),
+    false,
+  );
+
+  // extractPostSnippets with lead filters wrong-person post out
+  const { snippets, firstUrl } = extractPostSnippets([
+    {
+      title: 'Top 5 Hiring Questions',
+      url: 'https://www.linkedin.com/posts/frank-lofaro_after-scaling-hiring-activity-7401266366550265856-qPzg',
+      content: 'After scaling hiring for 1,716 businesses, I get asked the same questions.',
+      sourceProvider: 'brightdata_search',
+    },
+  ], frank);
+  assert.strictEqual(snippets.length, 0);
+  assert.strictEqual(firstUrl, undefined);
+
+  // Missing handle falls back to full name tokens in post slug
+  const noHandle = { fullName: 'Frank Zadeh', currentCompany: 'Intelagentics' };
+  assert.strictEqual(
+    isPostAuthorMatch('https://www.linkedin.com/posts/intelagentics_launch-123', 'Launch', noHandle),
+    false,
+  );
+  assert.strictEqual(
+    isPostAuthorMatch('https://www.linkedin.com/posts/frank-zadeh_launch-123', 'Launch', noHandle),
+    true,
+  );
 });

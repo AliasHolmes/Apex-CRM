@@ -20,6 +20,7 @@ import {
   normalizeCompanyName,
   normalizeDedupeValue,
 } from "../../../src/utils/leadDedupe.js";
+import type { PersonFactCard } from "./icpSpec.js";
 
 const BLOCKED_DOMAIN_SET: ReadonlySet<string> = new Set([
   ...ALL_OBSERVATION_BLOCKED_DOMAINS.map((d) => d.toLowerCase()),
@@ -531,4 +532,20 @@ export function resolveAccountHqCountry(input: {
     }
   }
   return { country: null, source: "none", rank: 0 };
+}
+
+export function classifyTitleToSeniority(
+  title?: string | null,
+): PersonFactCard["roleSeniority"] {
+  const t = String(title || "").trim();
+  if (!t) return "unknown";
+  if (/\b(founder|co-?founder|founding)\b/i.test(t)) return "founder";
+  if (/\b(ceo|cto|cmo|coo|cfo|cro|chief\s+\w+)\b/i.test(t)) return "c_suite";
+  if (/\b(owner|co-?owner|managing\s+partner|general\s+partner|partner|proprietor|president)\b/i.test(t)) return "owner_partner";
+  if (/\b(vp|vice\s+president)\b/i.test(t)) return "vp";
+  if (/\b(managing\s+director|director)\b/i.test(t)) return "director";
+  if (/\bhead\s+of\b/i.test(t)) return "head";
+  if (/\b(intern|student|trainee|apprentice|sdr|bdr|account\s+executive|recruiter|engineer|developer|designer|specialist|analyst|coordinator|assistant)\b/i.test(t)) return "ic";
+  if (/\bmanager\b/i.test(t)) return "manager";
+  return "unknown";
 }

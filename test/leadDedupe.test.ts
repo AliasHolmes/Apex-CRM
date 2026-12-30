@@ -7,6 +7,7 @@ import {
   hasDuplicateProfile,
   checkHandleNameMismatch,
   isValidLinkedInHandle,
+  isSamePersonSlugVariant,
 } from '../src/utils/leadDedupe.ts';
 
 test('canonical LinkedIn identity collapses URL presentation variations', () => {
@@ -156,6 +157,76 @@ test('isValidLinkedInHandle rejects website domain extensions and accepts valid 
   assert.equal(isValidLinkedInHandle('john-doe'), true);
   assert.equal(isValidLinkedInHandle('davidvineyard'), true);
   assert.equal(isValidLinkedInHandle('jason_riggs_123'), true);
+});
+
+test('isSamePersonSlugVariant and hasDuplicateLead merge slug variants without false-merging unrelated people', () => {
+  assert.equal(
+    isSamePersonSlugVariant(
+      'Craig Edwards',
+      'BEAM Automation',
+      'linkedin:craigedwards74',
+      'linkedin:craigedwardsaus',
+    ),
+    true,
+  );
+  assert.equal(
+    hasDuplicateLead(
+      {
+        fullName: 'Craig Edwards',
+        currentCompany: 'BEAM Automation',
+        contactDetails: { linkedinUrl: 'https://www.linkedin.com/in/craigedwardsaus' },
+      },
+      [
+        {
+          fullName: 'Craig Edwards',
+          currentCompany: 'BEAM Automation',
+          contactDetails: { linkedinUrl: 'https://www.linkedin.com/in/craigedwards74' },
+        },
+      ],
+    ),
+    true,
+  );
+
+  assert.equal(
+    isSamePersonSlugVariant(
+      'Atiya Dwyer',
+      'AMD Ai Solutions',
+      'linkedin:atiya-dwyer',
+      'linkedin:atiya-dwyer-8152a114',
+    ),
+    true,
+  );
+
+  // Distinct people / unrelated slugs remain separate
+  assert.equal(
+    isSamePersonSlugVariant(
+      'Rakesh Patel',
+      'Space O Technologies',
+      'linkedin:spaceoinfocom',
+      'linkedin:rakesh-patel-0b8475b6',
+    ),
+    false,
+  );
+  // Generic company names never trigger secondary slug-variant merge
+  assert.equal(
+    isSamePersonSlugVariant(
+      'John Smith',
+      'AI Automation Agency',
+      'linkedin:john-smith',
+      'linkedin:john-smith-123456',
+    ),
+    false,
+  );
+  // Single-initial names never trigger secondary merge
+  assert.equal(
+    isSamePersonSlugVariant(
+      'Jeff K.',
+      'NexMind AI Studio',
+      'linkedin:jeff-k',
+      'linkedin:jeff-k-39b073179',
+    ),
+    false,
+  );
 });
 
 

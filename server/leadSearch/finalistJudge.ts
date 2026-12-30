@@ -12,6 +12,7 @@ import { isFlagEnabled } from "./featureFlags.js";
 import {
   hasStrictStructuredMatch,
   selectEvidenceForFinalist,
+  structuredProfileEvidence,
 } from "./evidenceSelection.js";
 import { rankLeadForFinalSelection, normalizeToTenScale } from "./scoring.js";
 import { clampEnvInt } from "./sessionHelpers.js";
@@ -1099,11 +1100,22 @@ export function partitionCandidatesByStrictEvidence(
       continue;
     }
 
+    const e0Quote = String(
+      candidate.evidence.find((e) => e.id === "e0")?.text ||
+        structuredProfileEvidence(candidate.lead) ||
+        "",
+    ).trim();
+    if (!e0Quote) {
+      needsJudge.push(candidate);
+      continue;
+    }
+
     const requirements: RequirementAssessment[] = contract.requirements.map(
       (requirement) => ({
         requirementId: requirement.id,
         status: requirement.importance === "hard" ? "pass" : "unknown",
         evidenceId: requirement.importance === "hard" ? "e0" : undefined,
+        evidenceQuote: requirement.importance === "hard" ? e0Quote : undefined,
       }),
     );
     const authorityFit = contract.authorityRequired
@@ -1554,6 +1566,16 @@ export function triPartitionCandidatesByEvidence(
         ? "qualified_partial"
         : "qualified";
 
+    const e0Quote = String(
+      candidate.evidence.find((e) => e.id === "e0")?.text ||
+        structuredProfileEvidence(lead) ||
+        "",
+    ).trim();
+    if (!e0Quote) {
+      needsJudge.push(candidate);
+      continue;
+    }
+
     const requirements: RequirementAssessment[] = contract.requirements.map(
       (requirement) => {
         if (requirement.importance !== "hard") {
@@ -1565,6 +1587,7 @@ export function triPartitionCandidatesByEvidence(
             requirementId: requirement.id,
             status: softStatus,
             evidenceId: softStatus === "pass" ? "e0" : undefined,
+            evidenceQuote: softStatus === "pass" ? e0Quote : undefined,
           };
         }
         const isSignal =
@@ -1581,6 +1604,7 @@ export function triPartitionCandidatesByEvidence(
           requirementId: requirement.id,
           status,
           evidenceId: status === "pass" ? "e0" : undefined,
+          evidenceQuote: status === "pass" ? e0Quote : undefined,
         };
       },
     );
